@@ -93,6 +93,9 @@ void SlackClient::run_socket_loop(const SegmentCallback& on_segment,
                 }
             }
         }
+        if (!stop_requested.load() && !clean_disconnect) {
+            logger_.info("slack", "Socket Mode connection closed; reconnecting");
+        }
         session->close();
         if (!clean_disconnect) backoff();
     }

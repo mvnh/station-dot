@@ -187,8 +187,8 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
     if (!cfg.slack_app_token.value().starts_with("xapp-")) {
         return failure("slack.app_token must start with xapp-");
     }
-    if (!cfg.slack_bot_token.value().starts_with("xoxb-")) {
-        return failure("slack.bot_token must start with xoxb-");
+    if (!cfg.slack_bot_token.value().starts_with("xoxb-") && !cfg.slack_bot_token.value().starts_with("xoxp-")) {
+        return failure("slack.bot_token must start with xoxb- or xoxp-");
     }
     if (!cfg.speech_server_url.starts_with("http://") && !cfg.speech_server_url.starts_with("https://")) {
         return failure("speech.server_url must start with http:// or https://");

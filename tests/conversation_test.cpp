@@ -1,0 +1,202 @@
+#include "conversation/dialog_fsm.hpp"
+#include "conversation/speech_queue.hpp"
+
+#include <chrono>
+#include <exception>
+#include <functional>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace dot_station;
+using conversation::DialogFSM;
+using conversation::DialogState;
+using conversation::TapAction;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void mute_blocks_start_listening_but_allows_interrupting_speech() {
+    DialogFSM fsm;
+    require(fsm.state() == DialogState::Idle, "dialog must start idle");
+    require(fsm.on_double_tap(1000, true) == TapAction::None && fsm.state() == DialogState::Idle,
+            "muted double tap must not start listening");
+    bridge::SpokenSegment segment;
+    segment.text = "Reply";
+    require(fsm.on_dot_segment(segment) && fsm.state() == DialogState::Speaking,
+            "nonempty Dot reply must start speaking");
+    require(fsm.on_double_tap(1100, true) == TapAction::StopSpeaking && fsm.state() == DialogState::Idle,
+            "muted double tap must still interrupt speech");
+    fsm.on_speaking_finished(1200);
+    require(fsm.state() == DialogState::Idle, "interrupted speech must not open follow-up window");
+}
+
+void tracks_multi_message_thread_and_expires_follow_up_window() {
+    DialogFSM fsm;
+    require(fsm.on_double_tap(1000, false) == TapAction::StartListening &&
+            fsm.state() == DialogState::Listening, "unmuted double tap must start listening");
+    fsm.on_speech_posted("1700000001.000100");
+    require(fsm.state() == DialogState::WaitingForDot && fsm.active_thread_ts() == "1700000001.000100",
+            "posted speech must establish the active thread");
+    bridge::SpokenSegment first;
+    first.thread_ts = "1700000001.000100";
+    first.text = "First reply";
+    require(fsm.on_dot_segment(first) && fsm.state() == DialogState::Speaking,
+            "first reply must start speaking");
+    fsm.on_speaking_finished(3000);
+    require(fsm.state() == DialogState::FollowUpWindow, "first reply must open follow-up window");
+    bridge::SpokenSegment second = first;
+    second.text = "Second reply";
+    require(fsm.on_dot_segment(second) && fsm.state() == DialogState::Speaking &&
+            fsm.active_thread_ts() == first.thread_ts, "second reply must keep the active thread");
+    fsm.on_speaking_finished(5000);
+    require(fsm.state() == DialogState::FollowUpWindow, "completion must open follow-up window");
+    fsm.on_tick(14999);
+    require(fsm.state() == DialogState::FollowUpWindow && fsm.active_thread_ts() == first.thread_ts,
+            "thread must survive until follow-up deadline");
+    fsm.on_tick(15000);
+    require(fsm.state() == DialogState::Idle && fsm.active_thread_ts().empty(),
+            "follow-up deadline must return idle and clear thread");
+}
+
+void maps_states_to_expected_leds() {
+    using hardware::LedState;
+    const std::vector<std::pair<DialogState, LedState>> expected{
+        {DialogState::Idle, LedState::Off},
+        {DialogState::Listening, LedState::Listening},
+        {DialogState::Transcribing, LedState::WaitingForDot},
+        {DialogState::WaitingForDot, LedState::WaitingForDot},
+        {DialogState::Speaking, LedState::Speaking},
+        {DialogState::FollowUpWindow, LedState::Listening},
+        {DialogState::Error, LedState::Error},
+    };
+    for (const auto& [state, led] : expected) {
+        require(conversation::led_for_state(state) == led, "dialog state must map to expected LED");
+    }
+}
+
+void handles_empty_segments_errors_and_follow_up_taps() {
+    DialogFSM fsm(200);
+    bridge::SpokenSegment segment;
+    segment.thread_ts = "ignored";
+    require(!fsm.on_dot_segment(segment) && fsm.state() == DialogState::Idle &&
+            fsm.active_thread_ts().empty(), "empty segment must not change state or thread");
+    fsm.on_speech_posted({});
+    require(fsm.state() == DialogState::WaitingForDot && fsm.active_thread_ts().empty(),
+            "empty post timestamp must not establish a thread");
+    require(fsm.on_double_tap(0, false) == TapAction::None && fsm.state() == DialogState::WaitingForDot,
+            "waiting must ignore taps");
+    segment.text = "Reply";
+    segment.thread_ts = "new-thread";
+    require(fsm.on_dot_segment(segment) && fsm.active_thread_ts() == "new-thread",
+            "reply must update the active thread");
+    segment.thread_ts.clear();
+    require(fsm.on_dot_segment(segment) && fsm.active_thread_ts() == "new-thread",
+            "unthreaded reply must preserve the active thread");
+    fsm.on_speaking_finished(100);
+    require(fsm.on_double_tap(150, true) == TapAction::None && fsm.state() == DialogState::FollowUpWindow,
+            "muted follow-up tap must not start listening");
+    require(fsm.on_double_tap(200, false) == TapAction::StartListening && fsm.state() == DialogState::Listening,
+            "unmuted follow-up tap must start listening");
+    require(fsm.on_double_tap(201, false) == TapAction::None && fsm.state() == DialogState::Listening,
+            "listening must ignore taps");
+    fsm.on_tick(300);
+    require(fsm.state() == DialogState::Listening, "old deadline must not interrupt listening");
+    fsm.on_speech_posted("follow-up-post");
+    require(fsm.active_thread_ts() == "new-thread", "follow-up post must preserve the active thread");
+    fsm.on_error();
+    require(fsm.state() == DialogState::Error && fsm.on_double_tap(400, false) == TapAction::None,
+            "error state must ignore taps");
+    fsm.reset_to_idle();
+    require(fsm.state() == DialogState::Idle && fsm.active_thread_ts().empty(),
+            "reset must clear state and thread");
+    require(fsm.on_dot_segment(segment), "reply must start speaking after reset");
+    require(fsm.on_double_tap(500, false) == TapAction::StopSpeaking && fsm.state() == DialogState::Idle,
+            "unmuted tap must interrupt speech too");
+    require(fsm.on_dot_segment(segment), "reply must restart speaking");
+    fsm.on_speaking_finished(600);
+    fsm.on_tick(799);
+    require(fsm.state() == DialogState::FollowUpWindow, "custom window must not expire early");
+    fsm.on_tick(800);
+    require(fsm.state() == DialogState::Idle, "custom window must expire at deadline");
+}
+
+void preserves_fifo_order_and_wakes_on_close() {
+    conversation::SpeechQueue queue;
+    std::promise<void> consumed_two;
+    auto consumed_two_future = consumed_two.get_future();
+    std::promise<void> finished;
+    auto finished_future = finished.get_future();
+    std::vector<std::optional<bridge::SpokenSegment>> consumed;
+    std::thread consumer([&] {
+        consumed.push_back(queue.pop_wait());
+        consumed.push_back(queue.pop_wait());
+        consumed_two.set_value();
+        consumed.push_back(queue.pop_wait());
+        finished.set_value();
+    });
+    std::thread producer([&] {
+        bridge::SpokenSegment first;
+        first.text = "first";
+        queue.push(first);
+        bridge::SpokenSegment second;
+        second.text = "second";
+        queue.push(second);
+    });
+    producer.join();
+    consumed_two_future.wait();
+    const bool waited_for_close = finished_future.wait_for(std::chrono::milliseconds(20)) ==
+                                  std::future_status::timeout;
+    queue.close();
+    consumer.join();
+    require(consumed[0] && consumed[0]->text == "first", "first pushed segment must be popped first");
+    require(consumed[1] && consumed[1]->text == "second", "second pushed segment must be popped second");
+    require(waited_for_close, "empty open queue must block until close");
+    require(!consumed[2], "close must wake consumer with nullopt when empty");
+    require(queue.size() == 0, "consumed queue must be empty");
+}
+
+void caps_size_dropping_oldest() {
+    conversation::SpeechQueue queue(2);
+    for (const auto* text : {"a", "b", "c"}) {
+        bridge::SpokenSegment segment;
+        segment.text = text;
+        queue.push(segment);
+    }
+    require(queue.size() == 2, "queue size must not exceed capacity");
+    const auto first = queue.pop_wait();
+    const auto second = queue.pop_wait();
+    require(first && first->text == "b", "overflow must drop oldest segment");
+    require(second && second->text == "c", "newest segment must follow in FIFO order");
+    require(queue.size() == 0, "popping retained segments must empty queue");
+}
+
+} // namespace
+
+int main() {
+    const std::vector<std::pair<const char*, std::function<void()>>> tests{
+        {"DialogFSM.MuteBlocksStartListeningButAllowsInterruptingSpeech", mute_blocks_start_listening_but_allows_interrupting_speech},
+        {"DialogFSM.TracksMultiMessageThreadAndExpiresFollowUpWindow", tracks_multi_message_thread_and_expires_follow_up_window},
+        {"DialogFSM.MapsStatesToExpectedLeds", maps_states_to_expected_leds},
+        {"DialogFSM.HandlesEmptySegmentsErrorsAndFollowUpTaps", handles_empty_segments_errors_and_follow_up_taps},
+        {"SpeechQueue.PreservesFifoOrderAndWakesOnClose", preserves_fifo_order_and_wakes_on_close},
+        {"SpeechQueue.CapsSizeDroppingOldest", caps_size_dropping_oldest},
+    };
+    int failures = 0;
+    for (const auto& [name, run] : tests) {
+        try {
+            run();
+            std::cout << "[PASS] " << name << '\n';
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cerr << "[FAIL] " << name << ": " << error.what() << '\n';
+        }
+    }
+    return failures == 0 ? 0 : 1;
+}

@@ -101,10 +101,27 @@ void config_parses_valid_toml_and_applies_env_overrides() {
             empty_env.config->speech_server_url == cfg.speech_server_url, "empty overrides must be ignored");
 }
 
+void config_accepts_user_token_from_toml_and_env() {
+    const auto parsed = parse_config_toml(replacing(valid_toml(), "xoxb-REPLACE_ME", "xoxp-REPLACE_ME"));
+    require(parsed.ok() && parsed.error.empty(), "xoxp TOML token must pass validation");
+    require(parsed.config->slack_bot_token.value() == "xoxp-REPLACE_ME", "user token not parsed");
+
+    const auto overridden = parse_config_toml(valid_toml(), [](std::string_view name) -> std::optional<std::string> {
+        if (name == "SLACK_BOT_TOKEN") return "xoxp-env";
+        return std::nullopt;
+    });
+    require(overridden.ok() && overridden.error.empty(), "xoxp env token must pass validation");
+    require(overridden.config->slack_bot_token.value() == "xoxp-env", "user token override ignored");
+}
+
 void config_rejects_bad_token_prefix_without_leaking_secret() {
     const auto res = parse_config_toml(replacing(valid_toml(), "xapp-REPLACE_ME", "bad-secret-value-999"));
     require(!res.ok() && !res.error.empty(), "bad app token must fail validation");
     require(res.error.find("bad-secret-value-999") == std::string::npos, "validation error leaked secret");
+    const auto bot_res = parse_config_toml(replacing(valid_toml(), "xoxb-REPLACE_ME", "wrong-secret-token"));
+    require(!bot_res.ok(), "bad bot token must fail validation");
+    require(bot_res.error == "slack.bot_token must start with xoxb- or xoxp-", "bot token prefix error mismatch");
+    require(bot_res.error.find("wrong-secret-token") == std::string::npos, "bot validation error leaked secret");
 }
 
 void config_rejects_out_of_range_double_tap_window() {
@@ -195,6 +212,7 @@ int main() {
         {"Secret.MasksOnStreamAndMasked", secret_masks_on_stream_and_masked},
         {"Secret.CopyAndMove", secret_copy_and_move},
         {"Config.ParsesValidTomlAndAppliesEnvOverrides", config_parses_valid_toml_and_applies_env_overrides},
+        {"Config.AcceptsUserTokenFromTomlAndEnv", config_accepts_user_token_from_toml_and_env},
         {"Config.RejectsBadTokenPrefixWithoutLeakingSecret", config_rejects_bad_token_prefix_without_leaking_secret},
         {"Config.RejectsOutOfRangeDoubleTapWindow", config_rejects_out_of_range_double_tap_window},
         {"Config.RejectsMalformedInput", config_rejects_malformed_input},
