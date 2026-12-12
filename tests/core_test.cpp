@@ -152,6 +152,28 @@ server_url = "https://speech.example.test"
     require(escaped.ok() && escaped.config->state_dir == "/tmp/\"dot\"\\state", "string escapes must decode");
 }
 
+void config_ca_bundle_path_parses_overrides_and_defaults() {
+    const auto text = valid_toml() + "ca_bundle_path = \"/tmp/custom-ca.pem\"\n";
+    const auto parsed = parse_config_toml(text);
+    require(parsed.ok() && parsed.config->ca_bundle_path == "/tmp/custom-ca.pem", "runtime CA path must parse");
+    const auto overridden = parse_config_toml(text, [](std::string_view name) -> std::optional<std::string> {
+        if (name == "SSL_CERT_FILE") return "/tmp/env-ca.pem";
+        return std::nullopt;
+    });
+    require(overridden.ok() && overridden.config->ca_bundle_path == "/tmp/env-ca.pem", "SSL_CERT_FILE must override TOML");
+    const auto empty_env = parse_config_toml(text, [](std::string_view) { return std::optional<std::string>(""); });
+    require(empty_env.ok() && empty_env.config->ca_bundle_path == "/tmp/custom-ca.pem", "empty CA override must be ignored");
+#ifdef __APPLE__
+    const std::string default_path = "/etc/ssl/cert.pem";
+#else
+    const std::string default_path = "/system/vendor/quasar/ca-certificates.crt";
+#endif
+    for (const auto& input : {valid_toml(), valid_toml() + "ca_bundle_path = \"\"\n"}) {
+        const auto defaults = parse_config_toml(input);
+        require(defaults.ok() && defaults.config->ca_bundle_path == default_path, "empty or omitted CA path must use platform default");
+    }
+}
+
 void logger_filters_by_level_and_formats() {
     std::ostringstream out;
     Logger logger(out, LogLevel::Warn);
@@ -177,6 +199,7 @@ int main() {
         {"Config.RejectsOutOfRangeDoubleTapWindow", config_rejects_out_of_range_double_tap_window},
         {"Config.RejectsMalformedInput", config_rejects_malformed_input},
         {"Config.DefaultsAndEscapes", config_defaults_and_escapes},
+        {"Config.CaBundlePathParsesOverridesAndDefaults", config_ca_bundle_path_parses_overrides_and_defaults},
         {"Logger.FiltersByLevelAndFormats", logger_filters_by_level_and_formats},
     };
     int failed = 0;

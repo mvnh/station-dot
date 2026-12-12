@@ -144,6 +144,8 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
             cfg.speech_server_url = *value;
         } else if (section == "runtime" && key == "state_dir") {
             cfg.state_dir = *value;
+        } else if (section == "runtime" && key == "ca_bundle_path") {
+            cfg.ca_bundle_path = *value;
         } else if (section == "runtime" && key == "log_level") {
             if (*value == "debug") cfg.log_level = LogLevel::Debug;
             else if (*value == "info") cfg.log_level = LogLevel::Info;
@@ -165,6 +167,16 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
         if (auto value = env_lookup("SPEECH_SERVER_URL"); value && !value->empty()) {
             cfg.speech_server_url = std::move(*value);
         }
+        if (auto value = env_lookup("SSL_CERT_FILE"); value && !value->empty()) {
+            cfg.ca_bundle_path = std::move(*value);
+        }
+    }
+    if (cfg.ca_bundle_path.empty()) {
+#ifdef __APPLE__
+        cfg.ca_bundle_path = "/etc/ssl/cert.pem";
+#else
+        cfg.ca_bundle_path = "/system/vendor/quasar/ca-certificates.crt";
+#endif
     }
     if (cfg.channel_id.empty()) {
         return failure("slack.channel_id must not be empty");

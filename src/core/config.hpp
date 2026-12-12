@@ -17,6 +17,7 @@ struct Config {
     Secret slack_bot_token;
     std::string speech_server_url;
     std::string state_dir = "/data/opt/dot-station/state";
+    std::string ca_bundle_path;
     int double_tap_window_ms = 400;
     LogLevel log_level = LogLevel::Info;
 };

@@ -1,0 +1,561 @@
+#include "bridge/mbedtls_transport.hpp"
+#include "bridge/response_assembler.hpp"
+#include "bridge/slack_client.hpp"
+#include "bridge/slack_protocol.hpp"
+#include "bridge/text_cleaner.hpp"
+
+#include <atomic>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+
+using namespace dot_station::bridge;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+SlackMessageEvent message(std::string ts = "1700000001.000100", std::string text = "Ответ") {
+    SlackMessageEvent event;
+    event.channel = "C_TARGET";
+    event.bot_id = "B_DOT";
+    event.ts = ts;
+    event.text = text;
+    return event;
+}
+
+void extracts_slack_link_labels_and_drops_bare_urls() {
+    require(clean_for_speech("В московском IT по данным <https://example.ru/it|SuperJob> и "
+                             "<https://example.ru/form|общая форма на стажировку>. Ссылка: <https://example.ru/bare>") ==
+                "В московском IT по данным SuperJob и общая форма на стажировку. Ссылка:",
+            "Slack link labels must be spoken and bare URLs dropped");
+    require(clean_for_speech("<http://example.test|сайт> <mailto:a@example.test|почта> "
+                             "<http://example.test> <mailto:a@example.test> "
+                             "<#C_TARGET|канал> <#C_TARGET> <@U_PLACEHOLDER> <other>") ==
+                "сайт почта канал <other>", "token types must be handled without dropping ordinary brackets");
+}
+
+void strips_markdown_and_decodes_entities() {
+    require(clean_for_speech("## Итог\n**Отчёт** &amp; `API` &lt;ok&gt;\n```cpp\nint x = 1;\n```\nГотово.") ==
+                "Итог Отчёт & API <ok> Готово.", "Markdown and entities must clean in order");
+    require(clean_for_speech(" \t# Заголовок\r\n__текст__ *курсив* — «чай»\t\r\n конец  ") ==
+                "Заголовок текст курсив — «чай» конец", "whitespace must collapse without altering UTF-8");
+    require(clean_for_speech("до```hidden```после ```не закрыт") == "до после не закрыт",
+            "closed fences drop content; an unclosed fence drops only its marker");
+    require(clean_for_speech("&lt;https://example.test&gt; <https://example.test|A &amp; B> &amp;lt; &unknown;") ==
+                "<https://example.test> A & B &lt; &unknown;", "entities must decode once after token parsing");
+    require(clean_for_speech("snake_case #tag <unfinished") == "snake_case #tag <unfinished",
+            "single underscores, non-heading hashes, and unclosed brackets must survive");
+    require(clean_for_speech("").empty() && clean_for_speech(" \t\r\n```code``` ** __ `").empty(),
+            "empty and formatting-only messages must clean to empty");
+}
+
+void enforces_channel_and_dot_bot_id_allowlist() {
+    ResponseAssembler assembler("C_TARGET", "B_DOT");
+    auto event = message();
+    event.event_id = "E_ALLOWLIST";
+    event.channel = "C_OTHER";
+    require(!assembler.on_event(event), "wrong channel must be rejected");
+    event.channel = "C_TARGET";
+    event.bot_id.clear();
+    event.user = "U_PLACEHOLDER";
+    require(!assembler.on_event(event), "human messages must be rejected");
+    event.bot_id = "B_SELF";
+    require(!assembler.on_event(event), "own bot must be rejected to prevent echoes");
+    event.bot_id = "B_DOT";
+    require(assembler.on_event(event).has_value(), "only allowlisted bot/channel must emit; rejected events must not poison dedup");
+    ResponseAssembler no_channel("", "B_DOT");
+    event.channel.clear();
+    require(!no_channel.on_event(event), "empty configured channel must fail closed");
+    ResponseAssembler no_bot("C_TARGET", "");
+    event.channel = "C_TARGET";
+    event.bot_id.clear();
+    require(!no_bot.on_event(event), "empty configured bot must fail closed");
+}
+
+void emits_complete_messages_immediately_and_tracks_multi_message_thread() {
+    ResponseAssembler assembler("C_TARGET", "B_DOT");
+    auto event = message("1700000002.000100", "**Первый** ответ");
+    event.thread_ts = "1700000001.000100";
+    const auto first = assembler.on_event(event);
+    require(first && first->text == "Первый ответ" && !first->is_delta &&
+                first->channel == "C_TARGET" && first->message_ts == event.ts && first->thread_ts == event.thread_ts,
+            "first complete message must emit immediately with cleaned text and thread metadata");
+    event.ts = "1700000003.000100";
+    event.text = "Второй ответ";
+    const auto second = assembler.on_event(event);
+    require(second && second->text == event.text && !second->is_delta &&
+                second->message_ts == event.ts && second->thread_ts == "1700000001.000100",
+            "second message in the same thread must emit immediately");
+}
+
+void emits_only_appended_delta_on_message_changed() {
+    ResponseAssembler assembler("C_TARGET", "B_DOT");
+    auto event = message("1700000010.000100", "Проверка озвучки: это исходный текст.");
+    event.thread_ts = "1700000001.000100";
+    const auto initial = assembler.on_event(event);
+    require(initial && initial->text == event.text && !initial->is_delta, "initial text must emit in full");
+    event.subtype = "message_changed";
+    event.ts = "1700000014.000200";
+    event.inner_ts = "1700000010.000100";
+    event.text = "Проверка озвучки: это исходный текст.  Дополнение: если колонка произнесла «зелёный чай», она озвучила правку.";
+    const auto delta = assembler.on_event(event);
+    require(delta && delta->text == "Дополнение: если колонка произнесла «зелёный чай», она озвучила правку." &&
+                delta->message_ts == "1700000010.000100" && delta->thread_ts == event.thread_ts && delta->is_delta,
+            "edit must emit only the trimmed appended suffix using the original message timestamp");
+    require(!assembler.on_event(event), "identical edit must not emit twice");
+    event.text = "Исправленный текст.";
+    require(!assembler.on_event(event), "in-place rewrite must not be re-spoken");
+    event.text += " Новый хвост.";
+    const auto after_rewrite = assembler.on_event(event);
+    require(after_rewrite && after_rewrite->text == "Новый хвост." && after_rewrite->is_delta,
+            "rewrite must update the baseline for subsequent appended text");
+}
+
+void deduplicates_event_id_and_bounds_memory() {
+    ResponseAssembler assembler("C_TARGET", "B_DOT", 2);
+    auto first = message("1", "Первый");
+    first.event_id = "E1";
+    require(assembler.on_event(first).has_value(), "first event must emit");
+    auto duplicate = message("2", "Дубликат");
+    duplicate.event_id = "E1";
+    require(!assembler.on_event(duplicate), "duplicate event ID must be rejected even with a different timestamp");
+    for (int i = 2; i <= 4; ++i) {
+        auto event = message(std::to_string(i));
+        event.event_id = "E" + std::to_string(i);
+        require(assembler.on_event(event).has_value(), "inserting beyond message capacity must emit");
+    }
+    require(!assembler.on_event(first), "oldest event ID must remain tracked up to twice the message capacity");
+    auto fifth = message("5");
+    fifth.event_id = "E5";
+    require(assembler.on_event(fifth).has_value(), "inserting beyond event capacity must emit");
+    require(!assembler.on_event(fifth), "recent event ID must remain deduplicated");
+    require(assembler.on_event(first).has_value(), "oldest message and event ID must both be evicted FIFO");
+
+    ResponseAssembler fifo("C_TARGET", "B_DOT", 2);
+    require(fifo.on_event(message("1", "A")).has_value(), "FIFO fixture must emit");
+    require(fifo.on_event(message("2", "B")).has_value(), "FIFO fixture must emit");
+    auto edit = message("edit", "A appended");
+    edit.subtype = "message_changed";
+    edit.inner_ts = "1";
+    require(fifo.on_event(edit).has_value(), "tracked edit must emit");
+    require(fifo.on_event(message("3", "C")).has_value(), "FIFO overflow must emit");
+    const auto evicted = fifo.on_event(edit);
+    require(evicted && !evicted->is_delta && evicted->text == edit.text,
+            "edits must not refresh FIFO position; an evicted edit must emit as untracked");
+    require(!fifo.on_event(message("3", "changed")), "recent timestamp must remain deduplicated without event ID");
+
+    ResponseAssembler zero("C_TARGET", "B_DOT", 0);
+    require(zero.on_event(first).has_value() && zero.on_event(first).has_value(),
+            "zero capacity must emit without retaining message or event state");
+}
+
+void handles_missing_fields_empty_text_and_unsupported_subtypes() {
+    ResponseAssembler assembler("C_TARGET", "B_DOT");
+    require(!assembler.on_event(message("")), "normal message needs a timestamp");
+    require(!assembler.on_event(message("1", "<https://example.test>")), "empty cleaned text must not emit");
+    require(assembler.on_event(message("1")).has_value(), "empty text must not reserve the timestamp");
+    require(!assembler.on_event(message("1", "different")), "duplicate timestamp must not emit");
+    for (const auto subtype : {"message_deleted", "channel_join"}) {
+        auto event = message("2");
+        event.subtype = subtype;
+        require(!assembler.on_event(event), "unsupported subtype must not emit");
+    }
+    auto edit = message("", "Initial edit");
+    edit.subtype = "message_changed";
+    require(!assembler.on_event(edit), "edit needs an inner or outer timestamp");
+    edit.ts = "2";
+    const auto untracked = assembler.on_event(edit);
+    require(untracked && untracked->message_ts == "2" && untracked->text == "Initial edit" && !untracked->is_delta,
+            "untracked edit must emit full cleaned text using outer timestamp as fallback");
+    edit.text = " ** ";
+    require(!assembler.on_event(edit), "empty cleaned edit must not emit or replace tracked text");
+    edit.text = "Initial edit plus";
+    const auto delta = assembler.on_event(edit);
+    require(delta && delta->is_delta && delta->text == "plus", "fallback timestamp and prior baseline must remain usable");
+    edit.text = "Initial";
+    require(!assembler.on_event(edit), "shortening a message must not re-speak it");
+    edit.text = "Initially";
+    const auto adjacent = assembler.on_event(edit);
+    require(adjacent && adjacent->text == "ly" && adjacent->is_delta, "append need not start at a word boundary");
+}
+
+void parses_hello_disconnect_and_malformed_json() {
+    const auto hello = parse_socket_envelope(R"({"type":"hello","num_connections":1})");
+    require(hello && hello->kind == EnvelopeKind::Hello && !hello->message, "hello must parse without a message");
+    const auto disconnect = parse_socket_envelope(R"({"type":"disconnect","reason":"refresh_requested"})");
+    require(disconnect && disconnect->kind == EnvelopeKind::Disconnect &&
+                disconnect->disconnect_reason == "refresh_requested", "disconnect must preserve its reason");
+    for (const auto malformed : {"{not json", "[]", "null", "42", "\"text\""}) {
+        require(!parse_socket_envelope(malformed), "malformed or non-object envelopes must be rejected without throwing");
+    }
+    const auto unknown = parse_socket_envelope(R"({"type":"future","envelope_id":"env-42"})");
+    require(unknown && unknown->kind == EnvelopeKind::Unknown && unknown->envelope_id == "env-42",
+            "unknown envelope must preserve its ACK ID");
+    const auto wrong_types = parse_socket_envelope(R"({"type":[],"envelope_id":12})");
+    require(wrong_types && wrong_types->kind == EnvelopeKind::Unknown && wrong_types->envelope_id.empty(),
+            "wrong field types must not throw");
+    for (const auto payload : {R"({"type":"events_api"})", R"({"type":"events_api","payload":[]})",
+                               R"({"type":"events_api","payload":{"event":null}})",
+                               R"({"type":"events_api","payload":{"event":{"type":"reaction_added"}}})"}) {
+        const auto envelope = parse_socket_envelope(payload);
+        require(envelope && envelope->kind == EnvelopeKind::EventsApi && !envelope->message,
+                "missing or unsupported events must leave an ACKable envelope");
+    }
+}
+
+void parses_events_api_normal_and_message_changed_and_feeds_assembler() {
+    const auto normal = parse_socket_envelope(R"({"envelope_id":"env-1","type":"events_api","payload":{"event_id":"Ev001","event":{"type":"message","channel":"C_TARGET","user":"U_DOT","bot_id":"B_DOT","ts":"1700000010.000100","thread_ts":"1700000001.000000","text":"Проверка озвучки: это исходный текст."}}})");
+    const auto changed = parse_socket_envelope(R"({"envelope_id":"env-2","type":"events_api","payload":{"event_id":"Ev002","event":{"type":"message","subtype":"message_changed","channel":"C_TARGET","ts":"1700000014.000200","message":{"type":"message","user":"U_DOT","bot_id":"B_DOT","ts":"1700000010.000100","thread_ts":"1700000001.000000","text":"Проверка озвучки: это исходный текст.  Дополнение: зелёный чай."}}}})");
+    require(normal && normal->kind == EnvelopeKind::EventsApi && normal->envelope_id == "env-1" && normal->message &&
+                normal->message->event_id == "Ev001" && normal->message->subtype.empty() &&
+                normal->message->user == "U_DOT", "normal golden envelope must populate message metadata");
+    require(changed && changed->kind == EnvelopeKind::EventsApi && changed->envelope_id == "env-2" && changed->message &&
+                changed->message->event_id == "Ev002" && changed->message->subtype == "message_changed" &&
+                changed->message->ts == "1700000014.000200" && changed->message->user == "U_DOT",
+            "changed golden envelope must populate outer and nested metadata");
+    ResponseAssembler assembler("C_TARGET", "B_DOT");
+    const auto first = assembler.on_event(*normal->message);
+    require(first && first->text == "Проверка озвучки: это исходный текст." && !first->is_delta &&
+                first->thread_ts == "1700000001.000000", "normal envelope must emit full text immediately");
+    const auto delta = assembler.on_event(*changed->message);
+    require(delta && delta->text == "Дополнение: зелёный чай." && delta->is_delta &&
+                delta->message_ts == "1700000010.000100" && delta->thread_ts == first->thread_ts,
+            "nested original timestamp must identify the baseline and emit only the appended delta");
+
+    auto fixture = nlohmann::json::parse(R"({"type":"events_api","payload":{"event":{"type":"message","bot_id":"B_DOT","user":"U_DOT","thread_ts":"outer","text":"","message":{"bot_id":"nested","user":"nested","thread_ts":"inner","text":"nested"}}}})");
+    const auto outer = parse_socket_envelope(fixture.dump());
+    require(outer && outer->message && outer->message->bot_id == "B_DOT" && outer->message->user == "U_DOT" &&
+                outer->message->thread_ts == "outer" && outer->message->text.empty(),
+            "nonempty outer identity fields and even empty outer text must take precedence");
+    auto& event = fixture["payload"]["event"];
+    event["bot_id"] = "";
+    event["user"] = nullptr;
+    event["thread_ts"] = 42;
+    event["text"] = false;
+    const auto fallback = parse_socket_envelope(fixture.dump());
+    require(fallback && fallback->message && fallback->message->bot_id == "nested" && fallback->message->user == "nested" &&
+                fallback->message->thread_ts == "inner" && fallback->message->text == "nested",
+            "empty or non-string outer fields must fall back to nested fields");
+    const auto missing = parse_socket_envelope(R"({"type":"events_api","payload":{"event_id":null,"event":{"type":"message","subtype":null,"channel":[],"bot_id":null,"user":1,"ts":null,"thread_ts":false,"text":{},"message":[]}}})");
+    require(missing && missing->message && missing->message->event_id.empty() && missing->message->channel.empty() &&
+                missing->message->subtype.empty() && missing->message->bot_id.empty() && missing->message->user.empty() &&
+                missing->message->ts.empty() && missing->message->inner_ts.empty() &&
+                missing->message->thread_ts.empty() && missing->message->text.empty(),
+            "missing, null and wrong-type direct fields must become empty strings");
+}
+
+void builds_ack_and_post_message_and_parses_web_api_responses() {
+    using Json = nlohmann::json;
+    require(Json::parse(build_ack_payload("env-42")) == Json{{"envelope_id", "env-42"}}, "ACK must round-trip its envelope ID");
+    const std::string escaped = "env-\"\\\n\t";
+    require(Json::parse(build_ack_payload(escaped))["envelope_id"] == escaped, "ACK must escape special characters");
+    const std::string text = "Текст: \"чай\"\\\nстрока";
+    const auto body = Json::parse(build_post_message_body("C_TARGET", text));
+    require(body == Json{{"channel", "C_TARGET"}, {"text", text}} && !body.contains("thread_ts"),
+            "post body must preserve text and omit empty thread timestamp");
+    const auto threaded = Json::parse(build_post_message_body("C_TARGET", text, "1700000001.000000"));
+    require(threaded == Json{{"channel", "C_TARGET"}, {"text", text}, {"thread_ts", "1700000001.000000"}},
+            "post body must include a nonempty thread timestamp");
+    const auto connection = parse_connections_open_response(R"({"ok":true,"url":"wss://example.test/socket"})");
+    require(connection.ok && connection.wss_url == "wss://example.test/socket" && connection.error.empty(),
+            "connections.open must accept a TLS websocket URL");
+    const auto insecure = parse_connections_open_response(R"({"ok":true,"url":"ws://example.test/socket"})");
+    require(!insecure.ok && !insecure.error.empty(), "connections.open must reject non-TLS websocket URLs");
+    const auto denied = parse_connections_open_response(R"({"ok":false,"error":"invalid_auth"})");
+    require(!denied.ok && denied.error == "invalid_auth", "API error must be preserved");
+    const auto post = parse_post_message_response(R"({"ok":true,"ts":"1700000010.000100"})");
+    require(post.ok && post.ts == "1700000010.000100" && post.error.empty(), "successful post must extract timestamp");
+    const auto auth = parse_auth_test_response(R"({"ok":true,"bot_id":"B_DOT","user_id":"U_DOT"})");
+    require(auth.ok && auth.bot_id == "B_DOT" && auth.user_id == "U_DOT" && auth.error.empty(),
+            "successful auth must extract bot and user IDs");
+    const auto optional_auth = parse_auth_test_response(R"({"ok":true,"bot_id":null,"user_id":1})");
+    require(optional_auth.ok && optional_auth.bot_id.empty() && optional_auth.user_id.empty(), "auth IDs are optional strings");
+    require(parse_auth_test_response(R"({"ok":true})").ok, "auth success does not require IDs");
+    for (const auto invalid : {"{not json", "[]", "null", "42", R"({"ok":"true"})", R"({"ok":1})", "{}",
+                               R"({"ok":false,"error":"invalid_auth"})"}) {
+        const auto open_error = parse_connections_open_response(invalid);
+        const auto post_error = parse_post_message_response(invalid);
+        const auto auth_error = parse_auth_test_response(invalid);
+        require(!open_error.ok && !open_error.error.empty() && !post_error.ok && !post_error.error.empty() &&
+                    !auth_error.ok && !auth_error.error.empty(), "malformed and failed API responses must return errors without throwing");
+    }
+    for (const auto invalid : {R"({"ok":true})", R"({"ok":true,"url":"","ts":""})",
+                               R"({"ok":true,"url":42,"ts":false})", R"({"ok":true,"url":null,"ts":null})"}) {
+        require(!parse_connections_open_response(invalid).ok && !parse_post_message_response(invalid).ok,
+                "successful responses still require nonempty string URL or timestamp");
+    }
+}
+
+void computes_capped_exponential_backoff_with_jitter() {
+    require(compute_backoff_ms(0, 0) == 1000, "initial backoff must be one second");
+    require(compute_backoff_ms(3, 0) == 8000, "backoff must grow exponentially");
+    require(compute_backoff_ms(20, 0) == 60000, "backoff must cap before jitter");
+    require(compute_backoff_ms(1, 25) == 2500, "positive jitter must scale capped backoff");
+    require(compute_backoff_ms(1, -25) == 1500, "negative jitter must scale capped backoff");
+    require(compute_backoff_ms(-1, 0) == 1000 && compute_backoff_ms(1, 100) == 2500 &&
+                compute_backoff_ms(1, -100) == 1500, "attempt and jitter must clamp to allowed ranges");
+    require(compute_backoff_ms(20, 25) == 75000 && compute_backoff_ms(20, -25) == 45000,
+            "jitter must apply after the maximum cap");
+    require(compute_backoff_ms(30, 0, 1, 1000000) == 65536, "exponent must cap at sixteen");
+    require(compute_backoff_ms(0, -25, 1, 10) == 100, "backoff must never be shorter than 100 ms");
+    require(compute_backoff_ms(std::numeric_limits<int>::max(), 25, std::numeric_limits<int>::max(),
+                               std::numeric_limits<int>::max()) == std::numeric_limits<int>::max(),
+            "large inputs must not overflow the backoff result");
+}
+
+struct FakeSessionState {
+    std::vector<WsRecvResult> incoming;
+    std::vector<std::string> texts;
+    std::vector<std::string> pongs;
+    std::size_t received = 0;
+    int closes = 0;
+    std::function<void()> on_exhausted;
+};
+
+class FakeWebSocketSession : public IWebSocketSession {
+public:
+    explicit FakeWebSocketSession(std::shared_ptr<FakeSessionState> state) : state_(std::move(state)) {}
+    bool send_text(std::string_view payload) override { state_->texts.emplace_back(payload); return true; }
+    bool send_pong(std::string_view payload) override { state_->pongs.emplace_back(payload); return true; }
+    WsRecvResult recv_frame() override {
+        if (state_->received < state_->incoming.size()) return state_->incoming[state_->received++];
+        if (state_->on_exhausted) state_->on_exhausted();
+        return {};
+    }
+    void close() override { ++state_->closes; }
+
+private:
+    std::shared_ptr<FakeSessionState> state_;
+};
+
+struct RecordedPost {
+    std::string url;
+    std::string token;
+    std::string body;
+};
+
+class FakeSlackTransport : public ISlackTransport {
+public:
+    std::vector<RecordedPost> posts;
+    std::vector<std::string> connections;
+    std::function<HttpResponse()> on_post;
+    std::function<std::unique_ptr<IWebSocketSession>()> on_connect;
+
+    HttpResponse post_json(std::string_view url, const dot_station::core::Secret& token,
+                           std::string_view body) override {
+        posts.push_back({std::string(url), std::string(token.value()), std::string(body)});
+        return on_post ? on_post() : HttpResponse{200, R"({"ok":true,"url":"wss://example.test/socket"})", {}};
+    }
+    std::unique_ptr<IWebSocketSession> connect_websocket(std::string_view url) override {
+        connections.emplace_back(url);
+        require(connections.size() < 10, "unexpected reconnect loop");
+        return on_connect ? on_connect() : nullptr;
+    }
+};
+
+dot_station::core::Config slack_config() {
+    dot_station::core::Config config;
+    config.channel_id = "C_TARGET";
+    config.dot_bot_id = "B_DOT";
+    config.slack_app_token = dot_station::core::Secret("xapp-fake-app");
+    config.slack_bot_token = dot_station::core::Secret("xoxb-fake-bot");
+    return config;
+}
+
+WsRecvResult text_frame(std::string text) {
+    return {WsRecvStatus::Frame, {WsFrameOpcode::Text, std::move(text)}};
+}
+
+const std::string normal_envelope = R"({"envelope_id":"env-1","type":"events_api","payload":{"event_id":"Ev001","event":{"type":"message","channel":"C_TARGET","bot_id":"B_DOT","ts":"1700000010.000100","thread_ts":"1700000001.000000","text":"Проверка озвучки: это исходный текст."}}})";
+const std::string changed_envelope = R"({"envelope_id":"env-2","type":"events_api","payload":{"event_id":"Ev002","event":{"type":"message","subtype":"message_changed","channel":"C_TARGET","ts":"1700000014.000200","message":{"bot_id":"B_DOT","ts":"1700000010.000100","thread_ts":"1700000001.000000","text":"Проверка озвучки: это исходный текст.  Дополнение: зелёный чай."}}}})";
+
+void acks_envelopes_responds_to_ping_and_dispatches_segments() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    std::atomic<bool> stop{false};
+    FakeSlackTransport transport;
+    const auto first = std::make_shared<FakeSessionState>();
+    first->incoming = {
+        text_frame(R"({"type":"hello"})"),
+        {WsRecvStatus::Frame, {WsFrameOpcode::Ping, "hb"}},
+        text_frame(normal_envelope), text_frame(changed_envelope),
+        {WsRecvStatus::Timeout, {}},
+        text_frame(R"({"type":"disconnect","reason":"refresh_requested"})")
+    };
+    const auto second = std::make_shared<FakeSessionState>();
+    transport.on_connect = [&]() -> std::unique_ptr<IWebSocketSession> {
+        if (transport.connections.size() == 2) stop.store(true);
+        return std::make_unique<FakeWebSocketSession>(transport.connections.size() == 1 ? first : second);
+    };
+    std::vector<int> sleeps;
+    SlackClient client(slack_config(), logger, transport, [&](int ms) { sleeps.push_back(ms); });
+    std::vector<SpokenSegment> segments;
+    client.run_socket_loop([&](const SpokenSegment& segment) {
+        require(first->texts.size() == segments.size() + 1, "ACK must be sent before dispatching a segment");
+        segments.push_back(segment);
+    }, stop);
+    require(transport.posts.size() == 2 && transport.connections.size() == 2, "Disconnect must reconnect immediately");
+    for (const auto& post : transport.posts) {
+        require(post.url == "https://slack.com/api/apps.connections.open" && post.token == "xapp-fake-app" && post.body == "{}",
+                "connections.open must use the app token and empty JSON object");
+    }
+    for (const auto& url : transport.connections) require(url == "wss://example.test/socket", "must connect to returned URL");
+    require(first->received == first->incoming.size(), "Timeout must preserve the connection through Disconnect");
+    require(first->pongs == std::vector<std::string>{"hb"}, "Ping payload must be echoed in a Pong");
+    require(first->texts.size() == 2 && nlohmann::json::parse(first->texts[0]) == nlohmann::json{{"envelope_id", "env-1"}} &&
+                nlohmann::json::parse(first->texts[1]) == nlohmann::json{{"envelope_id", "env-2"}}, "both envelopes must be ACKed");
+    require(segments.size() == 2 && !segments[0].is_delta && segments[0].text == "Проверка озвучки: это исходный текст." &&
+                segments[1].is_delta && segments[1].text == "Дополнение: зелёный чай." &&
+                segments[0].thread_ts == "1700000001.000000" && segments[1].thread_ts == segments[0].thread_ts,
+            "callbacks must receive the full message then appended delta with thread metadata");
+    require(sleeps.empty(), "idle timeout and clean Disconnect must not back off");
+    require(first->closes == 1 && second->closes == 1, "sessions must close on reconnect and shutdown");
+}
+
+void posts_message_with_and_without_thread_ts() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    FakeSlackTransport transport;
+    transport.on_post = [] { return HttpResponse{200, R"({"ok":true,"ts":"1700000010.000100"})", {}}; };
+    SlackClient client(slack_config(), logger, transport);
+    const std::string text = "Текст: \"чай\"\\\nстрока";
+    const auto plain = client.post_message(text);
+    const auto threaded = client.post_message(text, "1700000001.000000");
+    require(plain.ok && threaded.ok && plain.ts == "1700000010.000100" && threaded.ts == plain.ts,
+            "successful posts must parse returned ts");
+    require(transport.posts.size() == 2, "both messages must be posted");
+    for (const auto& post : transport.posts) {
+        require(post.url == "https://slack.com/api/chat.postMessage" && post.token == "xoxb-fake-bot",
+                "chat.postMessage must target Web API with bot token, never app token");
+    }
+    using Json = nlohmann::json;
+    require(Json::parse(transport.posts[0].body) == Json{{"channel", "C_TARGET"}, {"text", text}}, "plain body must omit thread_ts");
+    require(Json::parse(transport.posts[1].body) == Json{{"channel", "C_TARGET"}, {"text", text}, {"thread_ts", "1700000001.000000"}},
+            "threaded body must include thread_ts");
+    transport.on_post = [] { return HttpResponse{200, R"({"ok":false,"error":"invalid_auth"})", {}}; };
+    const auto rejected = client.post_message("test");
+    require(!rejected.ok && rejected.error == "invalid_auth", "Slack post errors must propagate");
+    transport.on_post = [] { return HttpResponse{503, R"({"ok":true,"ts":"unexpected"})", {}}; };
+    require(!client.post_message("test").ok, "HTTP errors must not be treated as Slack success");
+}
+
+void backs_off_on_connection_open_failure() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    std::atomic<bool> stop{false};
+    FakeSlackTransport transport;
+    transport.on_post = [] { return HttpResponse{200, R"({"ok":false,"error":"invalid_auth"})", {}}; };
+    std::vector<int> sleeps;
+    SlackClient client(slack_config(), logger, transport, [&](int ms) { sleeps.push_back(ms); stop.store(true); });
+    client.run_socket_loop([](const SpokenSegment&) { require(false, "failed connection must not dispatch"); }, stop);
+    require(sleeps == std::vector<int>{1000}, "first connections.open failure must back off 1000 ms");
+    require(transport.posts.size() == 1 && transport.connections.empty(), "failed open must never connect a WebSocket");
+}
+
+void authenticates_with_bot_token_and_handles_http_errors() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    FakeSlackTransport transport;
+    transport.on_post = [] { return HttpResponse{200, R"({"ok":true,"bot_id":"B_SELF","user_id":"U_SELF"})", {}}; };
+    SlackClient client(slack_config(), logger, transport);
+    const auto auth = client.auth_test();
+    require(auth.ok && auth.bot_id == "B_SELF" && auth.user_id == "U_SELF", "auth.test must parse bot and user IDs");
+    require(transport.posts.size() == 1 && transport.posts[0].url == "https://slack.com/api/auth.test" &&
+                transport.posts[0].token == "xoxb-fake-bot" && transport.posts[0].body == "{}", "auth.test must use bot token");
+    transport.on_post = [] { return HttpResponse{0, {}, "transport failed"}; };
+    const auto failed = client.auth_test();
+    require(!failed.ok && failed.error == "transport failed", "transport failure must propagate from auth.test");
+}
+
+void retains_deduplication_across_reconnects() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    std::atomic<bool> stop{false};
+    FakeSlackTransport transport;
+    const auto first = std::make_shared<FakeSessionState>();
+    const auto second = std::make_shared<FakeSessionState>();
+    first->incoming = {text_frame(normal_envelope), {WsRecvStatus::Frame, {WsFrameOpcode::Close, {}}}};
+    second->incoming = {text_frame(normal_envelope), text_frame(changed_envelope), {WsRecvStatus::Timeout, {}}};
+    second->on_exhausted = [&] { stop.store(true); };
+    transport.on_connect = [&]() -> std::unique_ptr<IWebSocketSession> {
+        return std::make_unique<FakeWebSocketSession>(transport.connections.size() == 1 ? first : second);
+    };
+    std::vector<int> sleeps;
+    SlackClient client(slack_config(), logger, transport, [&](int ms) { sleeps.push_back(ms); });
+    std::vector<SpokenSegment> segments;
+    client.run_socket_loop([&](const SpokenSegment& segment) { segments.push_back(segment); }, stop);
+    require(segments.size() == 2 && !segments[0].is_delta && segments[1].is_delta && segments[1].text == "Дополнение: зелёный чай.",
+            "replayed event must be deduplicated and prior text retained for edits after reconnect");
+    require(second->texts.size() == 2, "replayed envelopes still require ACKs");
+    require(sleeps == std::vector<int>{1000}, "Close must back off but stopping after Timeout must not");
+}
+
+void fails_closed_on_missing_ca_bundle() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    MbedTlsTransport transport("/nonexistent/ca-bundle.pem", logger);
+    const dot_station::core::Secret token("xoxb-fake-bot");
+    // Check the exact fail-closed result before any external hostname could be contacted.
+    const auto local = transport.post_json("https://127.0.0.1:1/api/auth.test", token, "{}");
+    require(!local.ok() && local.status_code == 0 && local.body.empty() && local.error == "Failed to load CA bundle",
+            "missing CA must fail closed before attempting a connection");
+    const auto response = transport.post_json("https://slack.com/api/auth.test", token, "{}");
+    require(!response.ok() && response.error == "Failed to load CA bundle", "missing CA must reject HTTPS");
+    require(!transport.connect_websocket("wss://wss-primary.slack.com/link"), "missing CA must reject WSS");
+    require(transport.post_json("http://slack.com/api/auth.test", token, "{}").error == "HTTPS URL required",
+            "non-TLS HTTP URLs must be rejected before CA loading");
+    require(!transport.connect_websocket("ws://wss-primary.slack.com/link"), "non-TLS WebSocket URLs must be rejected");
+    MbedTlsTransport empty("", logger);
+    require(empty.post_json("https://slack.com/api/auth.test", token, "{}").error == "Failed to load CA bundle" &&
+                !empty.connect_websocket("wss://wss-primary.slack.com/link"), "empty CA path must also fail closed");
+    require(logs.str().find(token.value()) == std::string::npos, "transport logs must never include bearer tokens");
+}
+
+} // namespace
+
+int main() {
+    struct Test { const char* name; void (*run)(); };
+    const Test tests[] = {
+        {"TextCleaner.ExtractsSlackLinkLabelsAndDropsBareUrls", extracts_slack_link_labels_and_drops_bare_urls},
+        {"TextCleaner.StripsMarkdownAndDecodesEntities", strips_markdown_and_decodes_entities},
+        {"ResponseAssembler.EnforcesChannelAndDotBotIdAllowlist", enforces_channel_and_dot_bot_id_allowlist},
+        {"ResponseAssembler.EmitsCompleteMessagesImmediatelyAndTracksMultiMessageThread", emits_complete_messages_immediately_and_tracks_multi_message_thread},
+        {"ResponseAssembler.EmitsOnlyAppendedDeltaOnMessageChanged", emits_only_appended_delta_on_message_changed},
+        {"ResponseAssembler.DeduplicatesEventIdAndBoundsMemory", deduplicates_event_id_and_bounds_memory},
+        {"ResponseAssembler.HandlesMissingFieldsEmptyTextAndUnsupportedSubtypes", handles_missing_fields_empty_text_and_unsupported_subtypes},
+        {"SlackProtocol.ParsesHelloDisconnectAndMalformedJson", parses_hello_disconnect_and_malformed_json},
+        {"SlackProtocol.ParsesEventsApiNormalAndMessageChangedAndFeedsAssembler", parses_events_api_normal_and_message_changed_and_feeds_assembler},
+        {"SlackProtocol.BuildsAckAndPostMessageAndParsesWebApiResponses", builds_ack_and_post_message_and_parses_web_api_responses},
+        {"SlackProtocol.ComputesCappedExponentialBackoffWithJitter", computes_capped_exponential_backoff_with_jitter},
+        {"SlackClient.AcksEnvelopesRespondsToPingAndDispatchesSegments", acks_envelopes_responds_to_ping_and_dispatches_segments},
+        {"SlackClient.PostsMessageWithAndWithoutThreadTs", posts_message_with_and_without_thread_ts},
+        {"SlackClient.BacksOffOnConnectionOpenFailure", backs_off_on_connection_open_failure},
+        {"SlackClient.AuthenticatesWithBotTokenAndHandlesHttpErrors", authenticates_with_bot_token_and_handles_http_errors},
+        {"SlackClient.RetainsDeduplicationAcrossReconnects", retains_deduplication_across_reconnects},
+        {"MbedTlsTransport.FailsClosedOnMissingCaBundle", fails_closed_on_missing_ca_bundle},
+    };
+    int failed = 0;
+    for (const auto& test : tests) {
+        try {
+            test.run();
+            std::cout << "[PASS] " << test.name << '\n';
+        } catch (const std::exception& error) {
+            ++failed;
+            std::cerr << "[FAIL] " << test.name << ": " << error.what() << '\n';
+        }
+    }
+    std::cout << std::size(tests) << " tests, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}

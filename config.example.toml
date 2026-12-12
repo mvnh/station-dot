@@ -13,3 +13,6 @@ double_tap_window_ms = 400
 [runtime]
 state_dir = "/data/opt/dot-station/state"
 log_level = "info"
+# Optional; SSL_CERT_FILE overrides this. Defaults to /etc/ssl/cert.pem on macOS
+# and /system/vendor/quasar/ca-certificates.crt on Plum.
+# ca_bundle_path = "/etc/ssl/cert.pem"
