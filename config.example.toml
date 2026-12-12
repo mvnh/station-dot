@@ -1,0 +1,15 @@
+[slack]
+channel_id = "C0000000000"
+dot_bot_id = "B0000000000"
+app_token = "xapp-REPLACE_ME"
+bot_token = "xoxb-REPLACE_ME"
+
+[speech]
+server_url = "http://192.168.1.10:8088"
+
+[hardware]
+double_tap_window_ms = 400
+
+[runtime]
+state_dir = "/data/opt/dot-station/state"
+log_level = "info"

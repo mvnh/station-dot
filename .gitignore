@@ -1,0 +1,41 @@
+# Build outputs
+/build/
+/build-host/
+/build-plum/
+cmake-build-*/
+out/
+*.o
+*.a
+*.so
+*.dylib
+
+# Local runtime config, secrets & audio captures (never commit)
+config.toml
+.env
+.env.*
+credentials/
+state/
+*.wav
+*.pcm
+*.mp3
+
+# Python (speech_server)
+.venv/
+__pycache__/
+*.py[cod]
+
+# IDE & OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local agent instructions, tasks & logs (not versioned)
+.claude/
+CLAUDE.local.md
+.agent-logs/
+.agent-tasks/
+
+# Local architecture notes containing personal workspace IDs (not versioned)
+docs/ARCHITECTURE.md

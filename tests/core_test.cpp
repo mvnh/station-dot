@@ -1,0 +1,194 @@
+#include "core/config.hpp"
+#include "core/logger.hpp"
+#include "core/secret.hpp"
+
+#include <iostream>
+#include <iterator>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace {
+
+using namespace dot_station::core;
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+std::string valid_toml() {
+    return R"toml(
+# Full configuration, with whitespace and inline comments.
+ [slack]
+ channel_id = "C0000000000" # comment outside quotes
+ dot_bot_id = "B0000000000"
+ app_token = "xapp-REPLACE_ME"
+ bot_token = "xoxb-REPLACE_ME"
+ [speech]
+ server_url = "http://192.168.1.10:8088"
+ [hardware]
+ double_tap_window_ms = 450
+ [runtime]
+ state_dir = "/tmp/dot#state"
+ log_level = "debug"
+)toml";
+}
+
+std::string replacing(std::string text, std::string_view from, std::string_view to) {
+    const auto position = text.find(from);
+    require(position != std::string::npos, "test fixture replacement missing");
+    text.replace(position, from.size(), to);
+    return text;
+}
+
+void secret_masks_on_stream_and_masked() {
+    const Secret secret("xapp-super-secret-123");
+    std::ostringstream out;
+    out << secret;
+    require(out.str() == "[REDACTED]", "stream must redact secret");
+    require(secret.masked() == "[REDACTED]", "masked must redact secret");
+    require(out.str().find("super-secret") == std::string::npos, "stream leaked secret");
+    require(secret.masked().find("super-secret") == std::string_view::npos, "masked leaked secret");
+    const Secret empty;
+    std::ostringstream empty_out;
+    empty_out << empty;
+    require(empty.empty() && empty.masked().empty() && empty_out.str().empty(), "empty secret must output nothing");
+}
+
+void secret_copy_and_move() {
+    for (const std::string value : {std::string("short"), std::string(128, 'x')}) {
+        Secret original(value);
+        Secret copied(original);
+        require(copied.value() == value && original.value() == value, "copy must preserve both values");
+        Secret moved(std::move(original));
+        require(moved.value() == value && original.empty(), "move must empty source");
+        original = copied;
+        require(original.value() == value, "copy assignment must preserve value");
+        copied = std::move(moved);
+        require(copied.value() == value && moved.empty(), "move assignment must empty source");
+    }
+}
+
+void config_parses_valid_toml_and_applies_env_overrides() {
+    const auto parsed = parse_config_toml(valid_toml());
+    require(parsed.ok() && parsed.error.empty(), "full TOML must parse");
+    const auto& cfg = *parsed.config;
+    require(cfg.channel_id == "C0000000000" && cfg.dot_bot_id == "B0000000000", "Slack IDs not parsed");
+    require(cfg.slack_app_token.value() == "xapp-REPLACE_ME", "app token not parsed");
+    require(cfg.slack_bot_token.value() == "xoxb-REPLACE_ME", "bot token not parsed");
+    require(cfg.speech_server_url == "http://192.168.1.10:8088", "speech URL not parsed");
+    require(cfg.state_dir == "/tmp/dot#state", "quoted hash treated as comment");
+    require(cfg.double_tap_window_ms == 450 && cfg.log_level == LogLevel::Debug, "runtime/hardware settings not parsed");
+
+    const auto overridden = parse_config_toml(valid_toml(), [](std::string_view name) -> std::optional<std::string> {
+        if (name == "SLACK_APP_TOKEN") return "xapp-env";
+        if (name == "SLACK_BOT_TOKEN") return "xoxb-env";
+        if (name == "SPEECH_SERVER_URL") return "https://speech.example.test";
+        return std::nullopt;
+    });
+    require(overridden.ok(), "overridden config must parse");
+    require(overridden.config->slack_app_token.value() == "xapp-env", "app override ignored");
+    require(overridden.config->slack_bot_token.value() == "xoxb-env", "bot override ignored");
+    require(overridden.config->speech_server_url == "https://speech.example.test", "URL override ignored");
+    const auto empty_env = parse_config_toml(valid_toml(), [](std::string_view) { return std::optional<std::string>(""); });
+    require(empty_env.ok() && empty_env.config->slack_app_token.value() == "xapp-REPLACE_ME" &&
+            empty_env.config->slack_bot_token.value() == "xoxb-REPLACE_ME" &&
+            empty_env.config->speech_server_url == cfg.speech_server_url, "empty overrides must be ignored");
+}
+
+void config_rejects_bad_token_prefix_without_leaking_secret() {
+    const auto res = parse_config_toml(replacing(valid_toml(), "xapp-REPLACE_ME", "bad-secret-value-999"));
+    require(!res.ok() && !res.error.empty(), "bad app token must fail validation");
+    require(res.error.find("bad-secret-value-999") == std::string::npos, "validation error leaked secret");
+}
+
+void config_rejects_out_of_range_double_tap_window() {
+    for (const auto value : {"50", "149", "1001"}) {
+        const auto res = parse_config_toml(replacing(valid_toml(), "450", value));
+        require(!res.ok(), "out-of-range double tap window must fail");
+    }
+    for (const auto value : {"150", "1000"}) {
+        require(parse_config_toml(replacing(valid_toml(), "450", value)).ok(), "inclusive boundary must pass");
+    }
+}
+
+void config_rejects_malformed_input() {
+    for (const auto suffix : {"\n[unknown]\n", "\n[runtime]\n", "\nunknown = \"value\"\n",
+                              "\nstate_dir = \"duplicate\"\n", "\nnot-an-assignment\n"}) {
+        require(!parse_config_toml(valid_toml() + suffix).ok(), "invalid syntax must fail");
+    }
+    for (const auto value : {"\"450\"", "450junk", "", "99999999999999999", "0450", "+-450"}) {
+        require(!parse_config_toml(replacing(valid_toml(), "450", value)).ok(), "invalid integer must fail");
+    }
+    for (const auto value : {"unquoted", "\"unterminated", "\"extra\"junk\"", "\"bad\\q\""}) {
+        require(!parse_config_toml(replacing(valid_toml(), "\"/tmp/dot#state\"", value)).ok(), "invalid string must fail");
+    }
+    require(!parse_config_toml(replacing(valid_toml(), "C0000000000", "")).ok(), "empty channel must fail");
+    require(!parse_config_toml(replacing(valid_toml(), "B0000000000", "")).ok(), "empty bot ID must fail");
+    require(!parse_config_toml(replacing(valid_toml(), "xoxb-REPLACE_ME", "wrong")).ok(), "bad bot prefix must fail");
+    require(!parse_config_toml(replacing(valid_toml(), "http://192.168.1.10:8088", "ftp://invalid")).ok(), "bad URL must fail");
+    require(!parse_config_toml(replacing(valid_toml(), "\"debug\"", "\"verbose\"")).ok(), "unknown log level must fail");
+    require(!parse_config_toml("").ok(), "missing required fields must fail");
+}
+
+void config_defaults_and_escapes() {
+    const auto res = parse_config_toml(R"toml([slack]
+channel_id = "C0000000000"
+dot_bot_id = "B0000000000"
+app_token = "xapp-REPLACE_ME"
+bot_token = "xoxb-REPLACE_ME"
+[speech]
+server_url = "https://speech.example.test"
+)toml");
+    require(res.ok(), "optional sections may be omitted");
+    require(res.config->state_dir == "/data/opt/dot-station/state" && res.config->double_tap_window_ms == 400 &&
+            res.config->log_level == LogLevel::Info, "defaults must be preserved");
+    const auto escaped = parse_config_toml(replacing(valid_toml(), "/tmp/dot#state", R"(/tmp/\"dot\"\\state)"));
+    require(escaped.ok() && escaped.config->state_dir == "/tmp/\"dot\"\\state", "string escapes must decode");
+}
+
+void logger_filters_by_level_and_formats() {
+    std::ostringstream out;
+    Logger logger(out, LogLevel::Warn);
+    logger.info("bridge", "ignored");
+    require(out.str().empty(), "info must be filtered");
+    logger.warn("bridge", "reconnecting");
+    require(out.str() == "[WARN] [bridge] reconnecting\n", "warn format mismatch");
+    logger.set_level(LogLevel::Debug);
+    logger.debug("core", "ready");
+    logger.error("core", "failed");
+    require(out.str() == "[WARN] [bridge] reconnecting\n[DEBUG] [core] ready\n[ERROR] [core] failed\n", "level change or format mismatch");
+}
+
+} // namespace
+
+int main() {
+    struct Test { const char* name; void (*run)(); };
+    const Test tests[] = {
+        {"Secret.MasksOnStreamAndMasked", secret_masks_on_stream_and_masked},
+        {"Secret.CopyAndMove", secret_copy_and_move},
+        {"Config.ParsesValidTomlAndAppliesEnvOverrides", config_parses_valid_toml_and_applies_env_overrides},
+        {"Config.RejectsBadTokenPrefixWithoutLeakingSecret", config_rejects_bad_token_prefix_without_leaking_secret},
+        {"Config.RejectsOutOfRangeDoubleTapWindow", config_rejects_out_of_range_double_tap_window},
+        {"Config.RejectsMalformedInput", config_rejects_malformed_input},
+        {"Config.DefaultsAndEscapes", config_defaults_and_escapes},
+        {"Logger.FiltersByLevelAndFormats", logger_filters_by_level_and_formats},
+    };
+    int failed = 0;
+    for (const auto& test : tests) {
+        try {
+            test.run();
+            std::cout << "[PASS] " << test.name << '\n';
+        } catch (const std::exception& error) {
+            ++failed;
+            std::cerr << "[FAIL] " << test.name << ": " << error.what() << '\n';
+        }
+    }
+    std::cout << std::size(tests) << " tests, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}
