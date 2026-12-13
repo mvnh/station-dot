@@ -1,11 +1,13 @@
 #include "bridge/mbedtls_transport.hpp"
 #include "bridge/slack_client.hpp"
 #include "conversation/dialog_fsm.hpp"
+#include "conversation/handoff_phrases.hpp"
 #include "conversation/speech_queue.hpp"
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "hardware/ihardware.hpp"
 #include "router/http_route_classifier.hpp"
+#include "router/local_classifier.hpp"
 #include "router/uniproxy_proxy.hpp"
 #include "voice/http_speech_client.hpp"
 
@@ -15,10 +17,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
+#include <deque>
 #include <exception>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -26,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace {
@@ -40,6 +47,58 @@ void request_stop(int) {
 std::int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct DotPostRequest {
+    std::string text;
+    dot_station::router::RouteSource source = dot_station::router::RouteSource::ExplicitDotRule;
+};
+
+class PostQueue {
+public:
+    void push(DotPostRequest request) {
+        {
+            std::lock_guard lock(mutex_);
+            if (closed_) return;
+            if (requests_.size() == 32) requests_.pop_front();
+            requests_.push_back(std::move(request));
+        }
+        ready_.notify_one();
+    }
+
+    std::optional<DotPostRequest> pop_wait() {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock, [&] { return closed_ || !requests_.empty(); });
+        if (requests_.empty()) return std::nullopt;
+        auto request = std::move(requests_.front());
+        requests_.pop_front();
+        return request;
+    }
+
+    void close() {
+        {
+            std::lock_guard lock(mutex_);
+            closed_ = true;
+            requests_.clear();
+        }
+        ready_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<DotPostRequest> requests_;
+    bool closed_ = false;
+};
+
+std::string read_notification_chime() {
+    for (const auto* path : {"assets/notification.wav", "/data/opt/dot-station/assets/notification.wav"}) {
+        std::ifstream input(path, std::ios::binary);
+        if (!input) continue;
+        std::string bytes(std::istreambuf_iterator<char>{input}, {});
+        if (!input.bad() && !bytes.empty()) return bytes;
+    }
+    return {};
 }
 
 #ifndef __linux__
@@ -72,9 +131,11 @@ int run_proxy(const dot_station::core::Config& cfg, dot_station::core::Logger& l
     logger.set_level(cfg.log_level);
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
-    std::unique_ptr<router::HttpRouteClassifier> classifier;
+    std::unique_ptr<router::IRouteClassifier> classifier;
     if (!cfg.classifier_url.empty()) {
         classifier = std::make_unique<router::HttpRouteClassifier>(cfg.classifier_url, logger);
+    } else {
+        classifier = std::make_unique<router::LocalWeightedClassifier>();
     }
     router::IntentRouter intent_router(classifier.get());
     auto dialer = router::make_mbedtls_upstream_dialer(cfg.uniproxy_upstream_url, cfg.ca_bundle_path, logger);
@@ -92,17 +153,46 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
     std::signal(SIGTERM, request_stop);
     bridge::MbedTlsTransport transport(cfg.ca_bundle_path, logger);
     bridge::SlackClient client(cfg, logger, transport);
-    voice::HttpSpeechClient speech(cfg.speech_server_url, logger);
+    std::unique_ptr<voice::HttpSpeechClient> http_speech;
+    if (!cfg.speech_server_url.empty()) {
+        http_speech = std::make_unique<voice::HttpSpeechClient>(cfg.speech_server_url, logger);
+    }
     conversation::DialogFSM fsm;
     std::mutex fsm_mutex;
     conversation::SpeechQueue speech_queue;
+    PostQueue post_queue;
     std::thread speech_thread;
+    std::thread post_thread;
+    std::thread proxy_thread;
+    std::unique_ptr<router::IRouteClassifier> classifier;
+    if (!cfg.classifier_url.empty()) {
+        classifier = std::make_unique<router::HttpRouteClassifier>(cfg.classifier_url, logger);
+    } else {
+        classifier = std::make_unique<router::LocalWeightedClassifier>();
+    }
+    router::IntentRouter intent_router(classifier.get());
+    auto dialer = router::make_mbedtls_upstream_dialer(cfg.uniproxy_upstream_url, cfg.ca_bundle_path, logger);
 #ifdef __linux__
     hardware::PlumAdapter hw(logger, cfg.double_tap_window_ms);
     std::thread input_thread;
 #else
     ConsoleHardware hw(logger);
 #endif
+    router::UniproxyProxy proxy(static_cast<std::uint16_t>(cfg.uniproxy_proxy_port), intent_router, logger,
+                                std::move(dialer), [&](const router::RouteDecision& decision) {
+        if (decision.target == router::RouteTarget::Dot && !decision.forwarded_text.empty()) {
+            post_queue.push(DotPostRequest{decision.forwarded_text, decision.source});
+        }
+    }, /*suppress_dot_responses=*/true, [&] {
+        std::lock_guard lock(fsm_mutex);
+        const auto before = fsm.state();
+        fsm.on_tick(now_ms());
+        if (before == conversation::DialogState::WaitingForDot &&
+            fsm.state() == conversation::DialogState::Idle) {
+            hw.set_led(hardware::LedState::Off);
+        }
+        return fsm.is_busy_with_dot();
+    });
     hw.set_led(hardware::LedState::Off);
     int exit_code = 0;
     try {
@@ -114,7 +204,15 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                     if (stop_requested.load() || !fsm.on_dot_segment(*segment)) continue;
                     hw.set_led(hardware::LedState::Speaking);
                 }
-                const auto tts = speech.synthesize(segment->text);
+                auto tts = proxy.synthesize_tts(segment->text, cfg.tts_voice);
+                if (!tts.ok && cfg.tts_voice != "shitova.gpu" && tts.error.find("System.") != std::string::npos) {
+                    logger.warn("speech", "Voice '" + cfg.tts_voice + "' rejected; retrying with shitova.gpu");
+                    tts = proxy.synthesize_tts(segment->text, "shitova.gpu");
+                }
+                if (!tts.ok && http_speech) {
+                    logger.info("speech", "Uniproxy TTS failed; falling back to HTTP: " + tts.error);
+                    tts = http_speech->synthesize(segment->text);
+                }
                 bool should_play = false;
                 {
                     std::lock_guard lock(fsm_mutex);
@@ -135,6 +233,74 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                 }
             }
         });
+        post_thread = std::thread([&] {
+            const auto chime = read_notification_chime();
+            conversation::HandoffPhraseSelector handoff_phrases;
+            std::unordered_map<std::string, std::string> handoff_wav_cache;
+            const auto posting_failed = [&] {
+                {
+                    std::lock_guard lock(fsm_mutex);
+                    fsm.on_error();
+                    hw.set_led(hardware::LedState::Error);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                std::lock_guard lock(fsm_mutex);
+                if (fsm.state() == conversation::DialogState::Error) {
+                    fsm.reset_to_idle();
+                    hw.set_led(hardware::LedState::Off);
+                }
+            };
+            while (const auto request = post_queue.pop_wait()) {
+                if (stop_requested.load()) break;
+                try {
+                    {
+                        std::lock_guard lock(fsm_mutex);
+                        fsm.on_tick(now_ms());
+                        fsm.on_waiting_for_dot(now_ms());
+                        hw.set_led(hardware::LedState::WaitingForDot);
+                    }
+                    std::string_view feedback_wav = chime;
+                    if (request->source == router::RouteSource::Classifier) {
+                        const std::string phrase(handoff_phrases.next());
+                        auto cached = handoff_wav_cache.find(phrase);
+                        if (cached == handoff_wav_cache.end()) {
+                            auto tts = proxy.synthesize_tts(phrase, "shitova.gpu", 8000);
+                            if (tts.ok) {
+                                cached = handoff_wav_cache.emplace(phrase, std::move(tts.wav_bytes)).first;
+                            }
+                        }
+                        if (cached != handoff_wav_cache.end() && !cached->second.empty()) {
+                            feedback_wav = cached->second;
+                        }
+                    }
+                    if (!feedback_wav.empty() && !hw.play_wav(feedback_wav)) {
+                        logger.warn("tandem", "handoff audio playback failed");
+                    }
+                    std::string active_thread_ts;
+                    {
+                        std::lock_guard lock(fsm_mutex);
+                        active_thread_ts = fsm.active_thread_ts();
+                    }
+                    if (stop_requested.load()) break;
+                    const auto posted = client.post_message(request->text, active_thread_ts);
+                    if (posted.ok) {
+                        logger.info("tandem", "Posted to Slack ts=" + posted.ts);
+                        std::lock_guard lock(fsm_mutex);
+                        fsm.on_speech_posted(posted.ts, now_ms());
+                        hw.set_led(hardware::LedState::WaitingForDot);
+                    } else {
+                        logger.warn("tandem", "Slack post failed: " + posted.error);
+                        posting_failed();
+                    }
+                } catch (const std::exception& error) {
+                    logger.warn("tandem", "Slack handoff failed: " + std::string(error.what()));
+                    posting_failed();
+                } catch (...) {
+                    logger.warn("tandem", "Slack handoff failed");
+                    posting_failed();
+                }
+            }
+        });
 #ifdef __linux__
         input_thread = std::thread([&] {
             hw.poll_input_events([&] {
@@ -149,13 +315,31 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                 }
             }, [&] {
                 std::lock_guard lock(fsm_mutex);
+                const auto before = fsm.state();
                 fsm.on_tick(now_ms());
+                if (before == conversation::DialogState::WaitingForDot &&
+                    fsm.state() == conversation::DialogState::Idle) {
+                    hw.set_led(hardware::LedState::Off);
+                }
                 return stop_requested.load();
             });
             // Interrupt aplay even if the playback worker is still waiting for it.
             if (stop_requested.load()) hw.stop_playback();
         });
 #endif
+        if (proxy.start()) {
+            proxy_thread = std::thread([&] {
+                try {
+                    proxy.run(stop_requested);
+                } catch (const std::exception& error) {
+                    logger.warn("tandem", "proxy stopped: " + std::string(error.what()));
+                } catch (...) {
+                    logger.warn("tandem", "proxy stopped");
+                }
+            });
+        } else {
+            logger.warn("tandem", "proxy unavailable; continuing Slack-only runtime");
+        }
         const auto auth = client.auth_test();
         if (auth.ok) {
             logger.info("slack", "Authenticated bot_id=" + auth.bot_id + " user_id=" + auth.user_id);
@@ -173,8 +357,12 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
         exit_code = 1;
     }
     stop_requested.store(true);
+    proxy.stop();
+    post_queue.close();
     speech_queue.close();
     hw.stop_playback();
+    if (proxy_thread.joinable()) proxy_thread.join();
+    if (post_thread.joinable()) post_thread.join();
     if (speech_thread.joinable()) speech_thread.join();
 #ifdef __linux__
     if (input_thread.joinable()) input_thread.join();

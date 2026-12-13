@@ -1,4 +1,5 @@
 #include "conversation/dialog_fsm.hpp"
+#include "conversation/handoff_phrases.hpp"
 #include "conversation/speech_queue.hpp"
 
 #include <chrono>
@@ -20,6 +21,14 @@ using conversation::TapAction;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void rotates_through_all_three_russian_phrases() {
+    conversation::HandoffPhraseSelector selector;
+    require(selector.next() == "С этим лучше справится Дот", "first handoff phrase must match");
+    require(selector.next() == "Зову Дота на помощь", "second handoff phrase must match");
+    require(selector.next() == "Передаю задачу Доту", "third handoff phrase must match");
+    require(selector.next() == "С этим лучше справится Дот", "handoff phrases must wrap to the first");
 }
 
 void mute_blocks_start_listening_but_allows_interrupting_speech() {
@@ -63,6 +72,45 @@ void tracks_multi_message_thread_and_expires_follow_up_window() {
     fsm.on_tick(15000);
     require(fsm.state() == DialogState::Idle && fsm.active_thread_ts().empty(),
             "follow-up deadline must return idle and clear thread");
+}
+
+void busy_with_dot_and_waiting_timeout_fails_open_to_idle() {
+    DialogFSM fsm;
+    require(!fsm.is_busy_with_dot(), "idle must allow Alice turns");
+    fsm.on_waiting_for_dot(1000);
+    require(fsm.is_busy_with_dot() && fsm.state() == DialogState::WaitingForDot,
+            "Dot handoff must become busy before Slack posting");
+    fsm.on_speech_posted("waiting-thread");
+    require(fsm.active_thread_ts() == "waiting-thread", "waiting must retain the posted thread");
+    fsm.on_tick(60999);
+    require(fsm.state() == DialogState::WaitingForDot && fsm.is_busy_with_dot(),
+            "waiting must stay busy until the 60 second deadline");
+    fsm.on_tick(61000);
+    require(fsm.state() == DialogState::Idle && !fsm.is_busy_with_dot() && fsm.active_thread_ts().empty(),
+            "waiting timeout must fail open to idle and clear the active thread");
+
+    DialogFSM custom(100, 250);
+    custom.on_waiting_for_dot(1000);
+    custom.on_speech_posted("posted-thread", 1100);
+    custom.on_tick(1250);
+    require(custom.is_busy_with_dot(), "successful posting must refresh the custom waiting deadline");
+    custom.on_tick(1349);
+    require(custom.is_busy_with_dot(), "custom waiting deadline must not expire early");
+    custom.on_tick(1350);
+    require(custom.state() == DialogState::Idle && !custom.is_busy_with_dot() && custom.active_thread_ts().empty(),
+            "custom waiting deadline must expire exactly");
+    custom.on_speech_posted("legacy-thread");
+    custom.on_tick(2000);
+    require(custom.is_busy_with_dot(), "untimed posting must not inherit an expired waiting deadline");
+    bridge::SpokenSegment segment;
+    segment.text = "Reply";
+    require(custom.on_dot_segment(segment) && custom.is_busy_with_dot(), "speaking must keep Alice suppressed");
+    custom.on_tick(100000);
+    require(custom.state() == DialogState::Speaking && custom.is_busy_with_dot(),
+            "waiting deadlines must not interrupt Dot speech");
+    custom.on_speaking_finished(100000);
+    require(custom.state() == DialogState::FollowUpWindow && !custom.is_busy_with_dot(),
+            "follow-up window must allow Alice turns");
 }
 
 void maps_states_to_expected_leds() {
@@ -181,8 +229,10 @@ void caps_size_dropping_oldest() {
 
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
+        {"HandoffPhraseSelector.RotatesThroughAllThreeRussianPhrases", rotates_through_all_three_russian_phrases},
         {"DialogFSM.MuteBlocksStartListeningButAllowsInterruptingSpeech", mute_blocks_start_listening_but_allows_interrupting_speech},
         {"DialogFSM.TracksMultiMessageThreadAndExpiresFollowUpWindow", tracks_multi_message_thread_and_expires_follow_up_window},
+        {"DialogFSM.BusyWithDotAndWaitingTimeoutFailsOpenToIdle", busy_with_dot_and_waiting_timeout_fails_open_to_idle},
         {"DialogFSM.MapsStatesToExpectedLeds", maps_states_to_expected_leds},
         {"DialogFSM.HandlesEmptySegmentsErrorsAndFollowUpTaps", handles_empty_segments_errors_and_follow_up_taps},
         {"SpeechQueue.PreservesFifoOrderAndWakesOnClose", preserves_fifo_order_and_wakes_on_close},

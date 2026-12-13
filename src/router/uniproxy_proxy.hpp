@@ -3,6 +3,7 @@
 #include "bridge/slack_transport.hpp"
 #include "core/logger.hpp"
 #include "router/intent_router.hpp"
+#include "voice/speech_client.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -29,17 +30,21 @@ public:
 
 using UpstreamDialer = std::function<std::unique_ptr<IProxyWsLink>(std::string_view request_path)>;
 using UtteranceCallback = std::function<void(const RouteDecision& decision)>;
+using BusyCheck = std::function<bool()>;
 
 class UniproxyProxy {
 public:
     UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
-                  UpstreamDialer upstream_dialer, UtteranceCallback on_utterance = {});
+                  UpstreamDialer upstream_dialer, UtteranceCallback on_utterance = {},
+                  bool suppress_dot_responses = false, BusyCheck is_busy = {});
     ~UniproxyProxy();
 
     bool start();
     std::uint16_t bound_port() const noexcept;
     void run(const std::atomic<bool>& stop_requested);
     void stop();
+    voice::TtsResult synthesize_tts(std::string_view text, std::string_view voice = "zahar",
+                                    int timeout_ms = 15000, int chunk_idle_ms = 400);
 
 private:
     struct Impl;

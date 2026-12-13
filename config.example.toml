@@ -5,7 +5,9 @@ app_token = "xapp-REPLACE_ME"
 bot_token = "xoxb-REPLACE_ME"
 
 [speech]
-server_url = "http://192.168.1.10:8088"
+tts_voice = "ermil"
+# Optional HTTP fallback for native Uniproxy TTS; may be empty or omitted.
+# server_url = "http://192.168.1.10:8088"
 
 [hardware]
 double_tap_window_ms = 400
@@ -13,7 +15,7 @@ double_tap_window_ms = 400
 [router]
 uniproxy_proxy_port = 18080
 uniproxy_upstream_url = "wss://uniproxy.alice.yandex.net/uni.ws"
-# Optional HTTP intent classifier; empty uses deterministic rules only.
+# Optional HTTP intent classifier; empty uses the local weighted classifier.
 classifier_url = ""
 
 [runtime]

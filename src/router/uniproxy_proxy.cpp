@@ -14,6 +14,8 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
+#include <cstring>
 #include <fcntl.h>
 #include <map>
 #include <mutex>
@@ -37,6 +39,8 @@ using namespace std::chrono_literals;
 constexpr auto io_timeout = 5s;
 constexpr std::size_t max_headers = 64 * 1024;
 constexpr std::size_t max_payload = 4 * 1024 * 1024;
+constexpr std::size_t max_tts_pcm = 16 * 1024 * 1024;
+constexpr std::size_t max_pending_tts = 32;
 constexpr int read_timeout = -2;
 
 bool safe_http_text(std::string_view text) {
@@ -505,33 +509,229 @@ struct UniproxyProxy::Impl {
     core::Logger& logger;
     UpstreamDialer dialer;
     UtteranceCallback on_utterance;
+    bool suppress_dot_responses;
+    BusyCheck is_busy;
     std::atomic<bool> stopped{false};
     std::mutex listener_mutex;
     int listener = -1;
+    // The session owner clears this pointer under the same lock before destroying it.
+    std::mutex upstream_send_mutex_;
+    IProxyWsLink* active_upstream_ = nullptr;
+    struct PendingTts {
+        std::optional<std::uint32_t> stream_id;
+        std::string pcm_bytes;
+        Clock::time_point last_activity;
+        bool has_audio = false;
+        bool done = false;
+        std::string error;
+    };
+    std::mutex tts_mutex_;
+    std::condition_variable tts_cv_;
+    std::map<std::string, std::shared_ptr<PendingTts>> pending_tts_;
 
     Impl(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
-         UpstreamDialer dialer, UtteranceCallback on_utterance)
+         UpstreamDialer dialer, UtteranceCallback on_utterance, bool suppress_dot_responses, BusyCheck is_busy)
         : listen_port(listen_port), router(router), logger(logger), dialer(std::move(dialer)),
-          on_utterance(std::move(on_utterance)) {}
+          on_utterance(std::move(on_utterance)), suppress_dot_responses(suppress_dot_responses),
+          is_busy(std::move(is_busy)) {}
 
     ~Impl() { if (listener >= 0) ::close(listener); }
 
-    void inspect(const bridge::WsFrame& frame) {
-        if (frame.opcode == WsFrameOpcode::Binary) {
-            logger.debug("proxy", "binary frame bytes=" + std::to_string(frame.payload.size()));
-        } else if (frame.opcode == WsFrameOpcode::Text) {
-            try {
-                if (const auto utterance = extract_uniproxy_asr_utterance(frame.payload)) {
-                    const auto decision = router.route(*utterance);
-                    logger.info("proxy", std::string("route=") + (decision.target == RouteTarget::Dot ? "Dot" : "Alice") +
-                                " utterance=" + *utterance + " forwarded_text=" + decision.forwarded_text +
-                                " reason=" + decision.reason);
-                    if (on_utterance) on_utterance(decision);
+    bool send_upstream(const ProxyFrame& frame) {
+        std::lock_guard lock(upstream_send_mutex_);
+        return active_upstream_ && !stopped.load() && active_upstream_->send_frame(frame);
+    }
+
+    void close_upstream() {
+        std::lock_guard send_lock(upstream_send_mutex_);
+        auto* upstream = std::exchange(active_upstream_, nullptr);
+        {
+            std::lock_guard lock(tts_mutex_);
+            for (auto& [id, pending] : pending_tts_) {
+                if (!pending->done) {
+                    pending->error = "Uniproxy session closed";
+                    pending->done = true;
                 }
-            } catch (...) {
-                logger.warn("proxy", "utterance observer failed; continuing relay");
+                std::string{}.swap(pending->pcm_bytes);
             }
         }
+        tts_cv_.notify_all();
+        if (upstream) upstream->close();
+    }
+
+    voice::TtsResult synthesize_tts(std::string_view text, std::string_view voice, int timeout_ms, int chunk_idle_ms) {
+        if (timeout_ms <= 0) return {false, {}, "Uniproxy TTS timeout must be positive"};
+        auto pending = std::make_shared<PendingTts>();
+        const auto message_id = generate_uuid_v4();
+        {
+            std::lock_guard send_lock(upstream_send_mutex_);
+            if (!active_upstream_ || stopped.load()) return {false, {}, "No active Uniproxy session"};
+            const ProxyFrame request{WsFrameOpcode::Text, build_tts_generate_event(message_id, text, voice, 48000)};
+            {
+                std::lock_guard lock(tts_mutex_);
+                if (pending_tts_.size() >= max_pending_tts) return {false, {}, "Too many pending Uniproxy TTS requests"};
+                pending_tts_.emplace(message_id, pending);
+            }
+            bool sent = false;
+            try { sent = active_upstream_->send_frame(request); }
+            catch (...) { /* Report a failed send through the normal TTS fallback path. */ }
+            if (!sent) {
+                std::lock_guard lock(tts_mutex_);
+                pending->error = "Unable to send Uniproxy TTS request";
+                pending->done = true;
+            } else {
+                logger.info("tts", "Sent TTS.Generate messageId=" + message_id + " voice=" + std::string(voice) +
+                            " bytes=" + std::to_string(request.payload.size()));
+            }
+        }
+        std::unique_lock lock(tts_mutex_);
+        const auto total_deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (!pending->done) {
+            if (pending->has_audio) {
+                const auto idle_deadline = pending->last_activity + std::chrono::milliseconds(std::max(50, chunk_idle_ms));
+                if (Clock::now() >= idle_deadline) {
+                    pending->done = true;
+                    break;
+                }
+                if (Clock::now() >= total_deadline) break;
+                tts_cv_.wait_until(lock, std::min(total_deadline, idle_deadline));
+            } else {
+                if (Clock::now() >= total_deadline) break;
+                tts_cv_.wait_until(lock, total_deadline);
+            }
+        }
+        if (!pending->done) {
+            pending->error = "Uniproxy TTS timed out";
+            pending->done = true;
+            std::string{}.swap(pending->pcm_bytes);
+        }
+        // Failed requests remain tracked until streamcontrol/disconnect, so late audio cannot leak to maind.
+        if (!pending->error.empty()) return {false, {}, pending->error};
+        if (pending->pcm_bytes.empty()) return {false, {}, "Uniproxy TTS returned no audio"};
+        logger.info("tts", "Completed messageId=" + message_id + " pcm_bytes=" + std::to_string(pending->pcm_bytes.size()));
+        auto pcm_bytes = std::move(pending->pcm_bytes);
+        lock.unlock();
+        return {true, wrap_pcm16_as_wav(pcm_bytes, 48000, 1), {}};
+    }
+
+    bool intercept_tts(const bridge::WsFrame& frame, const UniproxyDirectiveInfo* info = nullptr) {
+        std::lock_guard lock(tts_mutex_);
+        if (frame.opcode == WsFrameOpcode::Text && info) {
+            if (!info->ref_message_id.empty()) {
+                const auto found = pending_tts_.find(info->ref_message_id);
+                if (found != pending_tts_.end()) {
+                    const auto& pending = found->second;
+                    if (info->has_stream_id) {
+                        pending->stream_id = info->stream_id;
+                        logger.info("tts", "Bound streamId=" + std::to_string(info->stream_id) +
+                                    " for messageId=" + found->first);
+                    } else if (info->ns == "System") {
+                        logger.warn("tts", "Uniproxy error directive ns=" + info->ns + " name=" + info->name +
+                                    " payload=" + frame.payload.substr(0, 256));
+                        pending->error = info->ns + "." + info->name;
+                        pending->done = true;
+                        tts_cv_.notify_all();
+                    } else {
+                        logger.debug("tts", "Directive ns=" + info->ns + " name=" + info->name + " for synthetic TTS");
+                    }
+                    if (info->ns == "TTS" && pending->has_audio && !pending->done) {
+                        pending->last_activity = Clock::now();
+                        tts_cv_.notify_all();
+                    }
+                    return true;
+                }
+            }
+            if (info->ns == "TTS" && info->has_stream_id) {
+                for (auto& [id, pending] : pending_tts_) {
+                    if (pending->stream_id != info->stream_id) continue;
+                    if (pending->has_audio && !pending->done) {
+                        pending->last_activity = Clock::now();
+                        tts_cv_.notify_all();
+                    }
+                    return true;
+                }
+            }
+            if (info->is_stream_control && info->has_stream_id) {
+                for (auto it = pending_tts_.begin(); it != pending_tts_.end(); ++it) {
+                    if (it->second->stream_id == info->stream_id) {
+                        it->second->done = true;
+                        pending_tts_.erase(it);
+                        tts_cv_.notify_all();
+                        return true;
+                    }
+                }
+            }
+            if (!pending_tts_.empty()) {
+                logger.debug("proxy", "upstream directive ns=" + info->ns + " name=" + info->name +
+                             " ref=" + info->ref_message_id);
+            }
+        } else if (frame.opcode == WsFrameOpcode::Binary && frame.payload.size() >= 4) {
+            std::uint32_t stream_id = 0;
+            for (std::size_t i = 0; i < 4; ++i) {
+                stream_id = (stream_id << 8) | static_cast<unsigned char>(frame.payload[i]);
+            }
+            for (auto& [id, pending] : pending_tts_) {
+                if (pending->stream_id != stream_id) continue;
+                if (!pending->done) {
+                    const auto pcm = std::string_view(frame.payload).substr(4);
+                    if (pcm.size() > max_tts_pcm - pending->pcm_bytes.size()) {
+                        pending->error = "Uniproxy TTS audio exceeds 16 MiB";
+                        pending->done = true;
+                        std::string{}.swap(pending->pcm_bytes);
+                        tts_cv_.notify_all();
+                    } else {
+                        pending->pcm_bytes += pcm;
+                        pending->has_audio = true;
+                        pending->last_activity = Clock::now();
+                        tts_cv_.notify_all();
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool should_suppress(const bridge::WsFrame& frame, SuppressionTracker& tracker) {
+        try {
+            if (frame.opcode == WsFrameOpcode::Binary) {
+                if (intercept_tts(frame)) return true;
+                if (suppress_dot_responses && tracker.should_suppress_binary(frame.payload)) {
+                    logger.debug("proxy", "suppressed binary TTS bytes=" + std::to_string(frame.payload.size()));
+                    return true;
+                }
+                logger.debug("proxy", "binary frame bytes=" + std::to_string(frame.payload.size()));
+            } else if (frame.opcode == WsFrameOpcode::Text) {
+                const auto info = parse_uniproxy_directive(frame.payload);
+                if (intercept_tts(frame, info ? &*info : nullptr)) return true;
+                if (info && info->final_asr_utterance) {
+                    if (suppress_dot_responses && is_busy && is_busy()) {
+                        logger.info("proxy", "Busy with Dot; suppressing wake-word utterance=" + *info->final_asr_utterance);
+                        tracker.suppress_ref(info->ref_message_id);
+                        return false; // maind still needs ASR.Result to leave listening cleanly.
+                    }
+                    const auto decision = router.route(*info->final_asr_utterance);
+                    logger.info("proxy", std::string("route=") + (decision.target == RouteTarget::Dot ? "Dot" : "Alice") +
+                                " utterance=" + *info->final_asr_utterance + " forwarded_text=" + decision.forwarded_text +
+                                " reason=" + decision.reason);
+                    if (suppress_dot_responses && decision.target == RouteTarget::Dot) {
+                        tracker.suppress_ref(info->ref_message_id);
+                    }
+                    try {
+                        if (on_utterance) on_utterance(decision);
+                    } catch (...) {
+                        logger.warn("proxy", "utterance observer failed; continuing relay");
+                    }
+                }
+                if (suppress_dot_responses && info && tracker.should_suppress_text(*info)) {
+                    logger.debug("proxy", "suppressed directive ns=" + info->ns + " name=" + info->name);
+                    return true;
+                }
+            }
+        } catch (...) {
+            logger.warn("proxy", "directive inspection failed; continuing relay");
+        }
+        return false;
     }
 
     void serve(int fd, const std::atomic<bool>& stop_requested) {
@@ -556,9 +756,23 @@ struct UniproxyProxy::Impl {
                 std::string_view::npos) { upstream->close(); return; }
             response += "Sec-WebSocket-Protocol: " + std::string(selected) + "\r\n";
         }
-        if (cancelled() || !stream->write_all(response + "\r\n")) { upstream->close(); return; }
+        {
+            std::lock_guard lock(upstream_send_mutex_);
+            if (cancelled() || !stream->write_all(response + "\r\n")) { upstream->close(); return; }
+            active_upstream_ = upstream.get();
+        }
+        struct SessionGuard {
+            Impl& owner;
+            ~SessionGuard() {
+                owner.close_upstream();
+                // Keep failed refs/streams interceptable until both relay threads have stopped.
+                std::lock_guard lock(owner.tts_mutex_);
+                owner.pending_tts_.clear();
+            }
+        } session_guard{*this};
         WebSocketLink client(std::move(stream), false, std::move(pending));
         std::atomic<bool> finished{false};
+        SuppressionTracker tracker;
         auto relay = [&](IProxyWsLink& source, IProxyWsLink& destination, bool from_upstream) {
             try {
                 while (!finished.load() && !cancelled()) {
@@ -566,8 +780,9 @@ struct UniproxyProxy::Impl {
                     if (result.status == WsRecvStatus::Timeout) continue;
                     if (result.status != WsRecvStatus::Frame) break;
                     const auto& frame = result.frame;
-                    if (!destination.send_frame({frame.opcode, frame.payload})) break;
-                    if (from_upstream) inspect(frame);
+                    if (from_upstream && should_suppress(frame, tracker)) continue;
+                    const ProxyFrame outgoing_frame{frame.opcode, frame.payload};
+                    if (from_upstream ? !destination.send_frame(outgoing_frame) : !send_upstream(outgoing_frame)) break;
                     if (frame.opcode == WsFrameOpcode::Close) break;
                 }
             } catch (...) {
@@ -586,15 +801,17 @@ struct UniproxyProxy::Impl {
         }
         finished.store(true);
         client.close();
-        upstream->close();
+        close_upstream();
         if (outgoing.joinable()) outgoing.join();
         if (incoming.joinable()) incoming.join();
     }
 };
 
 UniproxyProxy::UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
-                             UpstreamDialer upstream_dialer, UtteranceCallback on_utterance)
-    : impl_(std::make_unique<Impl>(listen_port, router, logger, std::move(upstream_dialer), std::move(on_utterance))) {}
+                             UpstreamDialer upstream_dialer, UtteranceCallback on_utterance,
+                             bool suppress_dot_responses, BusyCheck is_busy)
+    : impl_(std::make_unique<Impl>(listen_port, router, logger, std::move(upstream_dialer),
+                                   std::move(on_utterance), suppress_dot_responses, std::move(is_busy))) {}
 
 UniproxyProxy::~UniproxyProxy() { stop(); }
 
@@ -608,10 +825,13 @@ bool UniproxyProxy::start() {
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(impl_->listen_port);
     socklen_t size = sizeof(address);
+    const int reuse = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
     if (!prepare_socket(fd) || ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
         ::listen(fd, 8) != 0 || ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) != 0) {
+        const int error = errno;
         ::close(fd);
-        impl_->logger.error("proxy", "unable to bind loopback WebSocket listener");
+        impl_->logger.error("proxy", std::string("unable to bind loopback WebSocket listener: ") + std::strerror(error));
         return false;
     }
     impl_->listener = fd;
@@ -622,6 +842,10 @@ bool UniproxyProxy::start() {
 }
 
 std::uint16_t UniproxyProxy::bound_port() const noexcept { return impl_->port.load(); }
+
+voice::TtsResult UniproxyProxy::synthesize_tts(std::string_view text, std::string_view voice, int timeout_ms, int chunk_idle_ms) {
+    return impl_->synthesize_tts(text, voice, timeout_ms, chunk_idle_ms);
+}
 
 void UniproxyProxy::run(const std::atomic<bool>& stop_requested) {
     int listener;
@@ -650,6 +874,7 @@ void UniproxyProxy::run(const std::atomic<bool>& stop_requested) {
 
 void UniproxyProxy::stop() {
     impl_->stopped.store(true);
+    impl_->close_upstream();
     std::lock_guard lock(impl_->listener_mutex);
     if (impl_->listener >= 0) ::shutdown(impl_->listener, SHUT_RDWR);
 }

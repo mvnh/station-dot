@@ -145,6 +145,8 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
             cfg.slack_bot_token = Secret(*value);
         } else if (section == "speech" && key == "server_url") {
             cfg.speech_server_url = *value;
+        } else if (section == "speech" && key == "tts_voice") {
+            cfg.tts_voice = *value;
         } else if (section == "runtime" && key == "state_dir") {
             cfg.state_dir = *value;
         } else if (section == "runtime" && key == "ca_bundle_path") {
@@ -197,8 +199,14 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
     if (!cfg.slack_bot_token.value().starts_with("xoxb-") && !cfg.slack_bot_token.value().starts_with("xoxp-")) {
         return failure("slack.bot_token must start with xoxb- or xoxp-");
     }
-    if (!cfg.speech_server_url.starts_with("http://") && !cfg.speech_server_url.starts_with("https://")) {
+    if (!cfg.speech_server_url.empty() && !cfg.speech_server_url.starts_with("http://") &&
+        !cfg.speech_server_url.starts_with("https://")) {
         return failure("speech.server_url must start with http:// or https://");
+    }
+    if (cfg.tts_voice.empty() || cfg.tts_voice.size() > 40 ||
+        cfg.tts_voice.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") !=
+            std::string::npos) {
+        return failure("speech.tts_voice must be 1..40 characters from A-Z, a-z, 0-9, dot, underscore, or hyphen");
     }
     if (cfg.double_tap_window_ms < 150 || cfg.double_tap_window_ms > 1000) {
         return failure("hardware.double_tap_window_ms must be between 150 and 1000");

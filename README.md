@@ -4,8 +4,13 @@ Dot Station is a C++20 companion runtime for a rooted **Yandex Station Lite 2
 (Plum)**. Run it alongside stock Alice: Alice keeps household commands, music,
 timers, and smart-home control; Dot connects a private Slack channel to ChatGPT.
 
-Phase 1 receives Dot replies through Slack Socket Mode, cleans Slack formatting,
-and plays speech through the HTTP `SpeechClient` and Linux `PlumAdapter`.
+The `--run` runtime receives Dot replies through Slack Socket Mode, cleans Slack
+formatting, and synthesizes speech through the active authenticated Uniproxy
+session. Dot uses the configurable `[speech].tts_voice` (default `ermil`), with
+native 48 kHz PCM wrapped as WAV for the Linux `PlumAdapter`, matching Plum's
+speaker mixer without resampling. If Uniproxy rejects the voice with a `System.*`
+error, Dot retries once with `shitova.gpu`. No external speech server is required.
+An optional `[speech].server_url` enables HTTP TTS fallback.
 The local Mac speech server provides `POST /v1/stt`, `POST /v1/tts`, and
 `GET /health`. Microphone capture and voice-turn submission are not yet wired
 into the daemon. The package includes a two-tone notification WAV for future use.
@@ -44,8 +49,9 @@ cd dot-station-linux-arm64 && sh scripts/install.sh
 The installer uses `/data/opt/dot-station` and adds
 `/etc/init.d/S99dot-station`. On a terminal, the configuration wizard asks for
 your Slack channel ID, Dot bot ID, Slack app/bot tokens, and speech server URL.
-Token input stays hidden. Use an address reachable from Plum for the speech
-server. Slack TLS uses Plum's CA bundle at
+Token input stays hidden. For HTTP fallback, use a speech server address reachable
+from Plum; native TTS allows `speech.server_url` to be empty or omitted.
+Slack TLS uses Plum's CA bundle at
 `/system/vendor/quasar/ca-certificates.crt`; `SSL_CERT_FILE` can override it.
 
 You can include a private `config.toml` beside the extracted executable before

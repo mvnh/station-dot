@@ -114,6 +114,31 @@ void config_accepts_user_token_from_toml_and_env() {
     require(overridden.config->slack_bot_token.value() == "xoxp-env", "user token override ignored");
 }
 
+void config_speech_voice_defaults_validates_and_allows_optional_server() {
+    const auto defaults = parse_config_toml(valid_toml());
+    require(defaults.ok() && defaults.config->tts_voice == "ermil", "TTS voice must default to ermil");
+    const std::string speech = "[speech]\n tts_voice = \"Voice_2.test-1\"\n";
+    const auto custom = parse_config_toml(replacing(valid_toml(), "[speech]", speech));
+    require(custom.ok() && custom.config->tts_voice == "Voice_2.test-1", "custom TTS voice must parse");
+    for (const auto& voice : {std::string("a"), std::string(40, 'z')}) {
+        require(parse_config_toml(replacing(valid_toml(), "[speech]", "[speech]\n tts_voice = \"" + voice + "\"\n")).ok(),
+                "inclusive TTS voice length boundaries must pass");
+    }
+    for (const auto& voice : {std::string(""), std::string("bad;voice"), std::string("bad voice"),
+                              std::string("голос"), std::string(41, 'z')}) {
+        const auto invalid = parse_config_toml(replacing(valid_toml(), "[speech]", "[speech]\n tts_voice = \"" + voice + "\"\n"));
+        require(!invalid.ok() && invalid.error.starts_with("speech.tts_voice"), "invalid TTS voices must fail validation");
+    }
+    for (const auto& input : {
+            replacing(valid_toml(), "http://192.168.1.10:8088", ""),
+            replacing(valid_toml(), "server_url = \"http://192.168.1.10:8088\"", ""),
+            replacing(valid_toml(), "[speech]\n server_url = \"http://192.168.1.10:8088\"", "")}) {
+        const auto parsed = parse_config_toml(input);
+        require(parsed.ok() && parsed.config->speech_server_url.empty() && parsed.config->tts_voice == "ermil",
+                "empty/omitted server URL or speech section must allow native TTS");
+    }
+}
+
 void config_rejects_bad_token_prefix_without_leaking_secret() {
     const auto res = parse_config_toml(replacing(valid_toml(), "xapp-REPLACE_ME", "bad-secret-value-999"));
     require(!res.ok() && !res.error.empty(), "bad app token must fail validation");
@@ -247,6 +272,7 @@ int main() {
         {"Secret.CopyAndMove", secret_copy_and_move},
         {"Config.ParsesValidTomlAndAppliesEnvOverrides", config_parses_valid_toml_and_applies_env_overrides},
         {"Config.AcceptsUserTokenFromTomlAndEnv", config_accepts_user_token_from_toml_and_env},
+        {"Config.SpeechVoiceDefaultsValidatesAndAllowsOptionalServer", config_speech_voice_defaults_validates_and_allows_optional_server},
         {"Config.RejectsBadTokenPrefixWithoutLeakingSecret", config_rejects_bad_token_prefix_without_leaking_secret},
         {"Config.RejectsOutOfRangeDoubleTapWindow", config_rejects_out_of_range_double_tap_window},
         {"Config.RejectsMalformedInput", config_rejects_malformed_input},

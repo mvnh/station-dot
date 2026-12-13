@@ -32,6 +32,19 @@ private:
     int fd_;
 };
 
+void set_ring_trigger(const std::string& led_root, std::string_view trigger_name) {
+    constexpr std::array<const char*, 3> colors{"red", "green", "blue"};
+    for (const auto* color : colors) {
+        for (int ring = 1; ring <= 3; ++ring) {
+            const auto path = led_root + "/plum:" + color + ":ring" + std::to_string(ring) + "/trigger";
+            const Fd trigger(::open(path.c_str(), O_WRONLY | O_CLOEXEC));
+            if (trigger.get() >= 0) {
+                (void)::write(trigger.get(), trigger_name.data(), trigger_name.size());
+            }
+        }
+    }
+}
+
 // A closed aplay pipe must not terminate the daemon. Block SIGPIPE only on this
 // writer thread, consume a newly generated signal, then restore its old mask.
 class PipeSignalGuard {
@@ -82,36 +95,90 @@ PlumAdapter::PlumAdapter(core::Logger& logger, int double_tap_window_ms,
       aplay_path_(std::move(aplay_path)) {
     const Fd mute(::open("/dev/input/event0", O_RDONLY | O_NONBLOCK | O_CLOEXEC));
     read_mute(mute.get(), muted_);
+    led_thread_ = std::thread([this] { animate_leds(); });
 }
 
 PlumAdapter::~PlumAdapter() {
+    {
+        std::lock_guard lock(led_mutex_);
+        led_stop_ = true;
+    }
+    led_cv_.notify_all();
+    if (led_thread_.joinable()) led_thread_.join();
     stop_playback();
     set_led(LedState::Off);
 }
 
 bool PlumAdapter::set_led(LedState state) {
+    std::lock_guard lock(led_mutex_);
+    if (state != LedState::Off) set_ring_trigger(led_root_, "none\n");
+    current_led_ = state;
+    led_cv_.notify_all();
     std::array<int, 3> rgb{};
     switch (state) {
     case LedState::Off: rgb = {0, 0, 0}; break;
     case LedState::Listening: rgb = {0, 180, 255}; break;
-    case LedState::WaitingForDot: rgb = {140, 60, 255}; break;
+    case LedState::WaitingForDot: return true;
     case LedState::Speaking: rgb = {0, 120, 200}; break;
     case LedState::Unread: rgb = {255, 140, 0}; break;
     case LedState::Error: rgb = {255, 30, 0}; break;
     }
+    const bool ok = write_leds({rgb, rgb, rgb}, state == LedState::Off);
+    if (!ok) logger_.warn("hardware", "Failed to write Plum LEDs");
+    return ok;
+}
+
+bool PlumAdapter::write_leds(const RingRgb& rings, bool restore_trigger) {
     constexpr std::array<const char*, 3> colors{"red", "green", "blue"};
     bool ok = true;
     for (std::size_t color = 0; color < colors.size(); ++color) {
         for (int ring = 1; ring <= 3; ++ring) {
-            std::ofstream brightness(led_root_ + "/plum:" + colors[color] + ":ring" +
-                                     std::to_string(ring) + "/brightness");
-            brightness << rgb[color] << '\n';
+            const auto led_path = led_root_ + "/plum:" + colors[color] + ":ring" + std::to_string(ring);
+            std::ofstream brightness(led_path + "/brightness");
+            brightness << rings[ring - 1][color] << '\n';
             brightness.close();
             if (!brightness) ok = false;
         }
     }
-    if (!ok) logger_.warn("hardware", "Failed to write Plum LEDs");
+    if (restore_trigger) set_ring_trigger(led_root_, "led_ring_fb\n");
     return ok;
+}
+
+void PlumAdapter::animate_leds() {
+    // Advance one ring every 180 ms, interpolating six frames for a smooth wave.
+    constexpr RingRgb wave{{{180, 40, 255}, {20, 5, 45}, {70, 15, 130}}};
+    constexpr int steps = 6;
+    constexpr auto frame_interval = std::chrono::milliseconds(180 / steps);
+    std::unique_lock lock(led_mutex_);
+    while (!led_stop_) {
+        led_cv_.wait(lock, [&] { return led_stop_ || current_led_ == LedState::WaitingForDot; });
+        std::size_t phase = 0;
+        int step = 0;
+        bool warned = false;
+        auto next_frame = std::chrono::steady_clock::now();
+        while (!led_stop_ && current_led_ == LedState::WaitingForDot) {
+            RingRgb rings{};
+            for (std::size_t ring = 0; ring < rings.size(); ++ring) {
+                const auto& from = wave[(ring + wave.size() - phase) % wave.size()];
+                const auto& to = wave[(ring + wave.size() - (phase + 1)) % wave.size()];
+                for (std::size_t color = 0; color < from.size(); ++color) {
+                    rings[ring][color] = (from[color] * (steps - step) + to[color] * step) / steps;
+                }
+            }
+            if (!write_leds(rings) && !warned) {
+                logger_.warn("hardware", "Failed to write Plum LEDs");
+                warned = true;
+            }
+            if (++step == steps) {
+                step = 0;
+                phase = (phase + 1) % wave.size();
+            }
+            next_frame += frame_interval;
+            led_cv_.wait_until(lock, next_frame, [&] {
+                return led_stop_ || current_led_ != LedState::WaitingForDot;
+            });
+        }
+    }
 }
 
 bool PlumAdapter::is_muted() const { return muted_.load(); }

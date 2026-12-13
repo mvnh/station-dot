@@ -1,7 +1,10 @@
 #include "router/http_route_classifier.hpp"
 #include "router/intent_router.hpp"
+#include "router/local_classifier.hpp"
 #include "router/uniproxy_protocol.hpp"
 #include "router/uniproxy_proxy.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <array>
 #include <atomic>
@@ -13,6 +16,7 @@
 #include <exception>
 #include <fcntl.h>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <netinet/in.h>
@@ -52,6 +56,41 @@ public:
         return result;
     }
 };
+
+void routes_personal_and_agentic_queries_to_dot_and_general_to_alice() {
+    LocalWeightedClassifier classifier;
+    const std::tuple<std::string_view, RouteTarget, int> examples[]{
+        {"Алиса, посмотри какие вакансии сейчас есть на рынке", RouteTarget::Dot, 37},
+        {"Что у меня по зимней сессии и скидке", RouteTarget::Dot, 52},
+        {"Проверь мои задачи и расписание на завтра", RouteTarget::Dot, 64},
+        {"Что такое анархизм", RouteTarget::Alice, -30},
+        {"Кто такой Алан Тьюринг", RouteTarget::Alice, -30},
+        {"Включи музыку для работы", RouteTarget::Alice, -25},
+        {"Привет как дела", RouteTarget::Alice, 0},
+        {"ЗАЧЁТ", RouteTarget::Dot, 20},
+        {"ЗАЧЕТ", RouteTarget::Dot, 20},
+        {"МОЁ РЕЗЮМЕ на HH", RouteTarget::Dot, 62},
+        {"Что такое проект", RouteTarget::Alice, -10},
+        {"Вакансии вакансии вакансии", RouteTarget::Dot, 25},
+        {"ПРОВЕРЬ", RouteTarget::Alice, 12},
+        {"ПРОВЕРЬ МОИ планы", RouteTarget::Dot, 24},
+        {"", RouteTarget::Alice, 0},
+        {"\xd0", RouteTarget::Alice, 0}
+    };
+    IntentRouter router(&classifier);
+    for (const auto& [text, target, score] : examples) {
+        const auto result = classifier.classify(text, 800);
+        require(result.ok && result.target == target, "local classifier must route weighted signals and fail open below threshold");
+        require(result.reason == "local classifier score=" + std::to_string(score), "local classifier must report exact score");
+        require(router.route(text).target == target, "local classifier must work as the router's Layer 2");
+    }
+    require(LocalWeightedClassifier(21).classify("ЗАЧЁТ", 0).target == RouteTarget::Alice,
+            "custom threshold must reject a score just below it");
+    require(LocalWeightedClassifier(25).classify("HH", 0).target == RouteTarget::Dot,
+            "a score exactly at the custom threshold must route to Dot");
+    require(LocalWeightedClassifier(26).classify("HH", 0).target == RouteTarget::Alice,
+            "ASCII matching must respect the custom threshold");
+}
 
 void matches_explicit_dot_triggers_and_strips_prefix() {
     FakeClassifier classifier;
@@ -380,7 +419,7 @@ void rejects_invalid_endpoints_and_bounds_http_timeouts() {
     unused.finish();
 }
 
-constexpr std::string_view final_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Алиса, поручи Доту найти вакансии"}]}}})";
+constexpr std::string_view final_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-pass"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Алиса, поручи Доту найти вакансии"}]}}})";
 constexpr std::string_view partial_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":false,"recognition":[{"normalized":"Алиса, поручи Доту найти вакансии"}]}}})";
 
 void extracts_final_asr_utterance_and_ignores_partial() {
@@ -404,6 +443,164 @@ void extracts_final_asr_utterance_and_ignores_partial() {
             R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"words":[{"value":1}]}]}}})"}) {
         require(!extract_uniproxy_asr_utterance(text), "malformed, non-ASR and non-final directives must be ignored");
     }
+}
+
+void drops_dot_vins_and_binary_tts_while_preserving_asr_and_alice() {
+    SuppressionTracker tracker;
+    tracker.suppress_ref("ref-dot-1");
+    const auto suppress = [&](std::string_view json) {
+        const auto info = parse_uniproxy_directive(json);
+        require(info.has_value(), "valid directive or streamcontrol must parse");
+        return tracker.should_suppress_text(*info);
+    };
+    require(!suppress(R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-dot-1"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Дот, проверь почту"}]}}})"),
+            "ASR.Result must reach maind even for a suppressed Dot ref");
+    require(suppress(R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-dot-1"},"payload":{}}})"),
+            "Dot VinsResponse must be suppressed");
+    require(suppress(R"({"directive":{"header":{"namespace":"TTS","name":"Speak","refMessageId":"ref-dot-1","streamId":7},"payload":{}}})"),
+            "Dot TTS.Speak must be suppressed and register its stream");
+    const std::string stream7 = std::string("\x00\x00\x00\x07", 4) + "audio";
+    const std::string stream8 = std::string("\x00\x00\x00\x08", 4) + "audio";
+    require(tracker.should_suppress_binary(stream7), "registered Dot binary TTS must be suppressed");
+    require(!tracker.should_suppress_binary(stream8), "unrelated binary stream must fail open");
+    require(!tracker.should_suppress_binary(std::string_view(stream7).substr(0, 3)), "short binary frames must fail open");
+    require(suppress(R"({"streamcontrol":{"streamId":7}})"), "Dot streamcontrol must be suppressed");
+    require(!tracker.should_suppress_binary(stream7), "streamcontrol must clear suppression for completed stream");
+    require(!suppress(R"({"streamcontrol":{"streamId":7}})"), "untracked streamcontrol must fail open");
+    require(!suppress(R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-alice-2"},"payload":{}}})"),
+            "Alice VinsResponse must be preserved");
+}
+
+void parses_directive_metadata_and_rejects_invalid_stream_ids() {
+    const auto asr = parse_uniproxy_directive(final_asr);
+    require(asr && asr->ns == "ASR" && asr->name == "Result" && asr->ref_message_id == "ref-pass" &&
+            asr->final_asr_utterance == extract_uniproxy_asr_utterance(final_asr) && !asr->has_stream_id,
+            "directive metadata must reuse final ASR extraction");
+    const auto partial = parse_uniproxy_directive(partial_asr);
+    require(partial && !partial->final_asr_utterance, "partial ASR metadata must not trigger routing");
+    for (const auto [value, expected] : {std::pair{"0", std::uint32_t{0}}, {"4294967295", std::uint32_t{0xffffffff}}}) {
+        const auto directive = parse_uniproxy_directive(
+            std::string(R"({"directive":{"header":{"streamId":)") + value + "}}}");
+        const auto control = parse_uniproxy_directive(std::string(R"({"streamcontrol":{"streamId":)") + value + "}}");
+        require(directive && directive->has_stream_id && directive->stream_id == expected && !directive->is_stream_control,
+                "directive stream IDs must include uint32 bounds");
+        require(control && control->is_stream_control && control->has_stream_id && control->stream_id == expected,
+                "streamcontrol stream IDs must include uint32 bounds");
+    }
+    for (const auto value : {"-1", "4294967296", "18446744073709551615", "1.5", "7.0", "true", "null", "\"7\"", "[]", "{}"}) {
+        const auto directive = parse_uniproxy_directive(
+            std::string(R"({"directive":{"header":{"streamId":)") + value + "}}}");
+        require(directive && !directive->has_stream_id, "invalid directive stream IDs must not be truncated or coerced");
+        require(!parse_uniproxy_directive(std::string(R"({"streamcontrol":{"streamId":)") + value + "}}"),
+                "invalid streamcontrol must fail open without throwing");
+    }
+    const auto malformed_fields = parse_uniproxy_directive(
+        R"({"directive":{"header":{"namespace":1,"name":[],"refMessageId":false}}})");
+    require(malformed_fields && malformed_fields->ns.empty() && malformed_fields->name.empty() &&
+            malformed_fields->ref_message_id.empty(), "wrongly typed header strings must remain empty");
+    for (const auto text : {"not JSON", "[]", "null", "{}", R"({"directive":null})",
+                           R"({"directive":{"header":[]}})", R"({"streamcontrol":null})"}) {
+        require(!parse_uniproxy_directive(text), "invalid envelopes must fail open without throwing");
+    }
+}
+
+void bounds_suppression_refs_and_streams_in_fifo_order() {
+    SuppressionTracker tracker(2);
+    tracker.suppress_ref("");
+    require(!tracker.should_suppress_text({}), "empty refs must never suppress unrelated directives");
+    for (const auto ref : {"first", "second", "first", "third"}) tracker.suppress_ref(ref);
+    UniproxyDirectiveInfo info;
+    info.ns = "TTS";
+    info.ref_message_id = "first";
+    require(!tracker.should_suppress_text(info), "duplicate refs must not refresh FIFO eviction order");
+    info.ref_message_id = "second";
+    info.has_stream_id = true;
+    for (const auto stream : {7u, 8u, 7u, 9u}) {
+        info.stream_id = stream;
+        require(tracker.should_suppress_text(info), "recent refs must stay suppressed");
+    }
+    const auto binary = [](unsigned char stream) { return std::string(3, '\0') + static_cast<char>(stream); };
+    require(!tracker.should_suppress_binary(binary(7)) && tracker.should_suppress_binary(binary(8)) &&
+            tracker.should_suppress_binary(binary(9)), "binary stream tracking must use bounded FIFO eviction");
+    UniproxyDirectiveInfo control;
+    control.is_stream_control = true;
+    control.has_stream_id = true;
+    control.stream_id = 8;
+    require(tracker.should_suppress_text(control), "streamcontrol must remove an existing FIFO entry");
+    for (const auto stream : {8u, 10u}) {
+        info.stream_id = stream;
+        require(tracker.should_suppress_text(info), "cleared stream IDs must be reusable");
+    }
+    require(!tracker.should_suppress_binary(binary(9)) && tracker.should_suppress_binary(binary(8)) &&
+            tracker.should_suppress_binary(binary(10)), "reused stream IDs must not leave stale FIFO entries");
+    info.ns = "ASR";
+    info.stream_id = 11;
+    require(!tracker.should_suppress_text(info) && !tracker.should_suppress_binary(binary(11)),
+            "ASR must neither suppress nor register a binary stream");
+    SuppressionTracker disabled(0);
+    disabled.suppress_ref("second");
+    info.ns = "TTS";
+    require(!disabled.should_suppress_text(info), "zero-capacity tracker must fail open");
+}
+
+void require_valid_uuid_v4(std::string_view uuid) {
+    require(uuid.size() == 36, "UUID v4 must have exactly 36 characters");
+    for (std::size_t i = 0; i < uuid.size(); ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            require(uuid[i] == '-', "UUID v4 hyphens must be at offsets 8/13/18/23");
+        } else {
+            require((uuid[i] >= '0' && uuid[i] <= '9') || (uuid[i] >= 'a' && uuid[i] <= 'f'),
+                    "UUID v4 digits must be lowercase hexadecimal");
+        }
+    }
+    require(uuid[14] == '4', "UUID v4 must have version nibble 4");
+    require(std::string_view("89ab").find(uuid[19]) != std::string_view::npos,
+            "UUID v4 must have RFC 4122 variant bits");
+}
+
+void generates_valid_rfc4122_uuid_v4() {
+    const auto first = generate_uuid_v4();
+    const auto second = generate_uuid_v4();
+    require_valid_uuid_v4(first);
+    require_valid_uuid_v4(second);
+    require(first != second, "successive UUID v4 calls must produce distinct IDs");
+}
+
+void builds_generate_event_and_wraps_valid_wav() {
+    const auto json = nlohmann::json::parse(build_tts_generate_event("m-1", "Привет", "zahar", 48000));
+    const auto& header = json.at("event").at("header");
+    const auto& payload = json.at("event").at("payload");
+    require(header.at("namespace") == "TTS" && header.at("name") == "Generate" && header.at("messageId") == "m-1",
+            "TTS.Generate header must identify the request");
+    require(payload.at("text") == "Привет" && payload.at("lang") == "ru-RU" && payload.at("voice") == "zahar" &&
+            payload.at("format") == "audio/x-pcm;bit=16;rate=48000" && payload.at("quality") == "UltraHigh",
+            "TTS.Generate must request Russian 48 kHz PCM with the configured voice");
+    require(nlohmann::json::parse(build_tts_generate_event("m-1", "Привет")) == json,
+            "TTS.Generate defaults must be zahar and 48 kHz");
+    const auto escaped = nlohmann::json::parse(build_tts_generate_event("m-\"2", "Привет\n\"Дот\"", "custom", 22050));
+    require(escaped.at("event").at("header").at("messageId") == "m-\"2" &&
+            escaped.at("event").at("payload").at("text") == "Привет\n\"Дот\"" &&
+            escaped.at("event").at("payload").at("voice") == "custom" &&
+            escaped.at("event").at("payload").at("format") == "audio/x-pcm;bit=16;rate=22050",
+            "Generate must JSON-escape text and honor explicit voice/rate");
+
+    const std::string pcm("\x01\x02\x03\x04", 4);
+    const auto wav = wrap_pcm16_as_wav(pcm, 48000, 1);
+    require(wav.size() == 48 && wav.substr(0, 4) == "RIFF" && wav.substr(8, 8) == "WAVEfmt " &&
+            wav.substr(36, 4) == "data" && wav.substr(44) == pcm, "WAV must contain a 44-byte header and exact PCM");
+    const auto le = [](std::string_view bytes, std::size_t offset, unsigned size) {
+        std::uint32_t value = 0;
+        for (unsigned i = 0; i < size; ++i) value |= std::uint32_t{static_cast<unsigned char>(bytes[offset + i])} << (8 * i);
+        return value;
+    };
+    require(le(wav, 4, 4) == 40 && le(wav, 16, 4) == 16 && le(wav, 20, 2) == 1 && le(wav, 22, 2) == 1 &&
+            le(wav, 24, 4) == 48000 && le(wav, 28, 4) == 96000 && le(wav, 32, 2) == 2 &&
+            le(wav, 34, 2) == 16 && le(wav, 40, 4) == 4, "WAV fields must describe little-endian mono PCM16");
+    require(wrap_pcm16_as_wav(pcm) == wav, "WAV defaults must be 48 kHz mono");
+    const auto stereo = wrap_pcm16_as_wav({}, 22050, 2);
+    require(stereo.size() == 44 && le(stereo, 4, 4) == 36 && le(stereo, 22, 2) == 2 && le(stereo, 24, 4) == 22050 &&
+            le(stereo, 28, 4) == 88200 && le(stereo, 32, 2) == 4 && le(stereo, 40, 4) == 0,
+            "WAV must honor sample rate/channels and allow empty PCM");
 }
 
 struct FakeWsState {
@@ -559,6 +756,42 @@ void expect_server_frame(int fd, unsigned opcode, std::string_view payload) {
     require(socket_read(fd, static_cast<std::size_t>(size)) == payload, "server payload must relay byte-for-byte");
 }
 
+std::string tts_request_id(const std::shared_ptr<FakeWsState>& state, std::size_t count) {
+    state->wait_for_sent(count);
+    std::lock_guard lock(state->mutex);
+    return nlohmann::json::parse(state->sent[count - 1].payload)
+        .at("event").at("header").at("messageId").get<std::string>();
+}
+
+std::string tts_speak(std::string_view message_id, std::uint32_t stream_id) {
+    return nlohmann::json{{"directive", {{"header", {{"namespace", "TTS"}, {"name", "Speak"},
+        {"refMessageId", message_id}, {"streamId", stream_id}}}, {"payload", nlohmann::json::object()}}}}.dump();
+}
+
+void allows_immediate_rebind_on_same_port() {
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    const auto dialer = [](std::string_view) -> std::unique_ptr<IProxyWsLink> { return nullptr; };
+    UniproxyProxy first(0, router, logger, dialer);
+    require(first.start() && first.bound_port() != 0, "first proxy must bind an ephemeral loopback port");
+    const auto port = first.bound_port();
+    {
+        ProxyRunner runner(first);
+        const Fd client(connect_proxy(port));
+        // An invalid upgrade makes the server close first, leaving its side in TIME_WAIT.
+        socket_write(client.get(), "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        char byte;
+        ssize_t count;
+        do { count = ::recv(client.get(), &byte, 1, 0); } while (count < 0 && errno == EINTR);
+        require(count == 0, "proxy must close before the client so the server enters TIME_WAIT");
+    }
+    UniproxyProxy second(port, router, logger, dialer);
+    require(second.start(), "second proxy must immediately rebind the exact same port");
+    require(second.bound_port() == port, "restarted proxy must retain the original bound port");
+    ProxyRunner runner(second);
+}
+
 void relays_text_and_binary_frames_bidirectionally_over_loopback() {
     using bridge::WsFrameOpcode;
     auto state = std::make_shared<FakeWsState>();
@@ -602,14 +835,20 @@ void relays_text_and_binary_frames_bidirectionally_over_loopback() {
         }
         state->push({WsFrameOpcode::Text, std::string(partial_asr)});
         state->push({WsFrameOpcode::Text, std::string(final_asr)});
+        const std::string tts = R"({"directive":{"header":{"namespace":"TTS","name":"Speak","refMessageId":"ref-pass","streamId":66051},"payload":{}}})";
+        const std::string control = R"({"streamcontrol":{"streamId":66051}})";
+        state->push({WsFrameOpcode::Text, tts});
         state->push({WsFrameOpcode::Binary, binary});
+        state->push({WsFrameOpcode::Text, control});
         state->push({WsFrameOpcode::Ping, "upstream ping"});
         state->push({WsFrameOpcode::Pong, "upstream pong"});
         state->push({WsFrameOpcode::Text, std::string(final_asr)});
         state->push({WsFrameOpcode::Pong, "observer barrier"});
         expect_server_frame(client.get(), 1, partial_asr);
         expect_server_frame(client.get(), 1, final_asr);
+        expect_server_frame(client.get(), 1, tts);
         expect_server_frame(client.get(), 2, binary);
+        expect_server_frame(client.get(), 1, control);
         expect_server_frame(client.get(), 9, "upstream ping");
         expect_server_frame(client.get(), 10, "upstream pong");
         expect_server_frame(client.get(), 1, final_asr);
@@ -672,6 +911,294 @@ void relays_text_and_binary_frames_bidirectionally_over_loopback() {
     }
 }
 
+void suppresses_dot_reply_end_to_end_when_enabled() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs, core::LogLevel::Debug);
+    IntentRouter router;
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); },
+                        [state](const RouteDecision& decision) {
+        std::lock_guard lock(state->mutex);
+        state->decisions.push_back(decision);
+        state->changed.notify_all();
+    }, /*suppress_dot_responses=*/true);
+    require(proxy.start() && proxy.bound_port() != 0, "intercepting proxy must bind an ephemeral loopback port");
+    {
+        ProxyRunner runner(proxy);
+        const Fd client(connect_proxy(proxy.bound_port()));
+        proxy_handshake(client.get());
+        const std::string asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-1"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Поручи доту проверить почту"}]}}})";
+        const std::string tts = R"({"directive":{"header":{"namespace":"TTS","name":"Speak","refMessageId":"ref-1","streamId":3},"payload":{}}})";
+        const std::string binary = std::string("\x00\x00\x00\x03", 4) + "audio";
+        const std::string alice = R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-2"},"payload":{}}})";
+        state->push({WsFrameOpcode::Text, asr});
+        state->push({WsFrameOpcode::Text, tts});
+        state->push({WsFrameOpcode::Binary, binary});
+        state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":3}})"});
+        state->push({WsFrameOpcode::Text, alice});
+        expect_server_frame(client.get(), 1, asr);
+        // The next visible frame is Alice's: no Dot directive, audio or streamcontrol may leak.
+        expect_server_frame(client.get(), 1, alice);
+        {
+            std::lock_guard lock(state->mutex);
+            require(state->decisions.size() == 1 && state->decisions[0].target == RouteTarget::Dot &&
+                    state->decisions[0].forwarded_text == "проверить почту",
+                    "final ASR must notify observer once with stripped Dot payload");
+        }
+        state->push({WsFrameOpcode::Binary, binary});
+        expect_server_frame(client.get(), 2, binary);
+    }
+    require(logs.str().find("suppressed directive ns=TTS name=Speak") != std::string::npos &&
+            logs.str().find("suppressed binary TTS bytes=9") != std::string::npos,
+            "suppressed directives and binary TTS must log at Debug");
+}
+
+void suppresses_accidental_wake_word_while_busy_with_dot() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    std::atomic<bool> busy{true};
+    std::atomic<int> utterance_count{0};
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); },
+                        [&](const RouteDecision& decision) {
+        require(decision.target == RouteTarget::Alice, "free weather utterance must route to Alice");
+        utterance_count.fetch_add(1);
+    }, /*suppress_dot_responses=*/true, [&] { return busy.load(); });
+    require(proxy.start(), "busy-check proxy must start on loopback");
+    {
+        ProxyRunner runner(proxy);
+        const Fd client(connect_proxy(proxy.bound_port()));
+        proxy_handshake(client.get());
+        const std::string busy_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-busy"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Какая погода"}]}}})";
+        const std::string busy_vins = R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-busy"},"payload":{}}})";
+        const std::string binary = std::string("\x00\x00\x00\x09", 4) + "audio";
+        state->push({WsFrameOpcode::Text, busy_asr});
+        state->push({WsFrameOpcode::Text, busy_vins});
+        state->push({WsFrameOpcode::Text, tts_speak("ref-busy", 9)});
+        state->push({WsFrameOpcode::Binary, binary});
+        state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":9}})"});
+        state->push({WsFrameOpcode::Pong, "busy barrier"});
+        expect_server_frame(client.get(), 1, busy_asr);
+        // A visible barrier proves no Vins, TTS, binary or streamcontrol frame leaked.
+        expect_server_frame(client.get(), 10, "busy barrier");
+        require(utterance_count.load() == 0, "busy ASR must not notify the utterance observer");
+
+        busy.store(false);
+        const std::string free_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-free"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Какая погода"}]}}})";
+        const std::string free_vins = R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-free"},"payload":{}}})";
+        state->push({WsFrameOpcode::Text, free_asr});
+        state->push({WsFrameOpcode::Text, free_vins});
+        expect_server_frame(client.get(), 1, free_asr);
+        expect_server_frame(client.get(), 1, free_vins);
+        require(utterance_count.load() == 1, "free ASR must resume normal routing and observer notification");
+    }
+    require(logs.str().find("[INFO] [proxy] Busy with Dot; suppressing wake-word utterance=Какая погода") != std::string::npos,
+            "busy wake-word suppression must log the utterance at Info");
+}
+
+void synthesizes_tts_via_active_upstream_without_leaking_frames_to_client() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(proxy.start(), "TTS proxy must start on loopback");
+    ProxyRunner runner(proxy);
+    const Fd client(connect_proxy(proxy.bound_port()));
+    proxy_handshake(client.get());
+    auto synthesis = std::async(std::launch::async, [&] { return proxy.synthesize_tts("Привет", "zahar", 2000); });
+    state->wait_for_sent(1);
+    std::string message_id;
+    {
+        std::lock_guard lock(state->mutex);
+        require(state->sent[0].opcode == WsFrameOpcode::Text, "Generate must be a Text frame");
+        const auto request = nlohmann::json::parse(state->sent[0].payload);
+        message_id = request.at("event").at("header").at("messageId").get<std::string>();
+        require_valid_uuid_v4(message_id);
+        require(request.at("event").at("header").at("namespace") == "TTS" &&
+                request.at("event").at("header").at("name") == "Generate" &&
+                request.at("event").at("payload").at("text") == "Привет" &&
+                request.at("event").at("payload").at("voice") == "zahar" &&
+                request.at("event").at("payload").at("format") == "audio/x-pcm;bit=16;rate=48000",
+                "upstream must receive the synthetic 48 kHz TTS request");
+    }
+    state->push({WsFrameOpcode::Text, tts_speak(message_id, 42)});
+    const std::string prefix("\x00\x00\x00\x2a", 4);
+    state->push({WsFrameOpcode::Binary, prefix + "PCM1"});
+    state->push({WsFrameOpcode::Binary, prefix + "PCM2"});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":42}})"});
+    state->push({WsFrameOpcode::Text, "normal-alice-frame"});
+    const auto tts = synthesis.get();
+    require(tts.ok && tts.error.empty(), "native TTS must succeed");
+    require(tts.wav_bytes.size() == 44 + 8 && tts.wav_bytes.substr(44) == "PCM1PCM2",
+            "native TTS must strip every streamId prefix and concatenate only PCM");
+    require(tts.wav_bytes.substr(24, 4) == std::string("\x80\xbb\x00\x00", 4),
+            "native TTS WAV header must encode 48000 Hz at bytes 24..27");
+    // The first client frame proves Speak, both binary chunks and streamcontrol were intercepted.
+    expect_server_frame(client.get(), 1, "normal-alice-frame");
+}
+
+void completes_tts_on_chunk_idle_without_json_stream_control() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(proxy.start(), "chunk-idle TTS proxy must start");
+    ProxyRunner runner(proxy);
+    const Fd client(connect_proxy(proxy.bound_port()));
+    proxy_handshake(client.get());
+    const auto started = std::chrono::steady_clock::now();
+    auto synthesis = std::async(std::launch::async, [&] {
+        return proxy.synthesize_tts("Факт", "zahar", /*timeout_ms=*/5000, /*chunk_idle_ms=*/80);
+    });
+    const auto message_id = tts_request_id(state, 1);
+    {
+        std::lock_guard lock(state->mutex);
+        const auto request = nlohmann::json::parse(state->sent[0].payload);
+        require(request.at("event").at("header").at("namespace") == "TTS" &&
+                request.at("event").at("header").at("name") == "Generate",
+                "upstream must receive TTS.Generate before returning audio");
+    }
+    state->push({WsFrameOpcode::Text, tts_speak(message_id, 20)});
+    const std::string prefix("\x00\x00\x00\x14", 4);
+    state->push({WsFrameOpcode::Binary, prefix + "ZAHAR1"});
+    state->push({WsFrameOpcode::Binary, prefix + "ZAHAR2"});
+    // Proto mode does not send JSON streamcontrol after the PCM burst.
+    const auto tts = synthesis.get();
+    require(tts.ok, "chunk idle must complete TTS successfully without JSON streamcontrol");
+    require(std::chrono::steady_clock::now() - started < 1000ms,
+            "chunk idle must complete TTS well before the 5000 ms total timeout");
+    require(tts.wav_bytes.substr(44) == "ZAHAR1ZAHAR2", "chunk-idle completion must preserve both PCM chunks");
+}
+
+void fails_fast_on_system_exception_for_synthetic_tts() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(proxy.start(), "TTS exception-test proxy must start");
+    ProxyRunner runner(proxy);
+    const Fd client(connect_proxy(proxy.bound_port()));
+    proxy_handshake(client.get());
+    const auto started = std::chrono::steady_clock::now();
+    auto synthesis = std::async(std::launch::async, [&] { return proxy.synthesize_tts("Привет", "zahar", 5000); });
+    const auto message_id = tts_request_id(state, 1);
+    const auto exception = nlohmann::json{{"directive", {
+        {"header", {{"namespace", "System"}, {"name", "EventException"}, {"refMessageId", message_id}}},
+        {"payload", {{"error", {{"message", "bad voice"}}}}}
+    }}}.dump();
+    state->push({WsFrameOpcode::Text, exception});
+    const auto result = synthesis.get();
+    require(std::chrono::steady_clock::now() - started < 500ms,
+            "System exception must fail synthetic TTS in under 500 ms rather than wait for its 5000 ms timeout");
+    require(!result.ok && result.error.find("System.EventException") != std::string::npos,
+            "synthetic TTS must report the System.EventException directive as an error");
+    state->push({WsFrameOpcode::Text, "normal-alice-frame"});
+    // The next visible frame proves the synthetic exception was not leaked to maind.
+    expect_server_frame(client.get(), 1, "normal-alice-frame");
+}
+
+void handles_tts_timeout_empty_audio_size_limit_and_disconnect() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(!proxy.synthesize_tts("no session").ok, "TTS without an active session must fail promptly");
+    require(proxy.start(), "TTS failure-test proxy must start");
+    ProxyRunner runner(proxy);
+    const Fd client(connect_proxy(proxy.bound_port()));
+    proxy_handshake(client.get());
+    const auto timeout = proxy.synthesize_tts("timeout", "zahar", 20);
+    require(!timeout.ok && timeout.wav_bytes.empty() && timeout.error == "Uniproxy TTS timed out", "TTS wait must time out");
+    const auto timed_out_id = tts_request_id(state, 1);
+    state->push({WsFrameOpcode::Text, tts_speak(timed_out_id, 42)});
+    const std::string prefix("\x00\x00\x00\x2a", 4);
+    state->push({WsFrameOpcode::Binary, prefix + "late"});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":42}})"});
+    state->push({WsFrameOpcode::Text, "after-timeout"});
+    expect_server_frame(client.get(), 1, "after-timeout");
+
+    auto empty = std::async(std::launch::async, [&] { return proxy.synthesize_tts("empty", "custom", 2000); });
+    const auto empty_id = tts_request_id(state, 2);
+    require(empty_id != timed_out_id, "TTS message IDs must be unique across requests");
+    state->push({WsFrameOpcode::Text, tts_speak(empty_id, 42)});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":42}})"});
+    const auto empty_result = empty.get();
+    require(!empty_result.ok && empty_result.wav_bytes.empty() && empty_result.error == "Uniproxy TTS returned no audio",
+            "stream completion without PCM must fail rather than play an empty WAV");
+
+    auto oversized = std::async(std::launch::async, [&] { return proxy.synthesize_tts("large", "zahar", 2000); });
+    state->push({WsFrameOpcode::Text, tts_speak(tts_request_id(state, 3), 42)});
+    const std::string chunk = prefix + std::string(4 * 1024 * 1024 - 4, 'a');
+    for (unsigned i = 0; i < 4; ++i) state->push({WsFrameOpcode::Binary, chunk});
+    state->push({WsFrameOpcode::Binary, prefix + std::string(16, 'a')});
+    state->push({WsFrameOpcode::Text, "at-size-limit"});
+    expect_server_frame(client.get(), 1, "at-size-limit");
+    require(oversized.wait_for(0ms) == std::future_status::timeout, "exactly 16 MiB must remain valid until completion");
+    state->push({WsFrameOpcode::Binary, prefix + "a"});
+    const auto oversized_result = oversized.get();
+    require(!oversized_result.ok && oversized_result.wav_bytes.empty() &&
+            oversized_result.error == "Uniproxy TTS audio exceeds 16 MiB", "PCM beyond 16 MiB must fail without partial WAV");
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":42}})"});
+    state->push({WsFrameOpcode::Text, "after-size-limit"});
+    expect_server_frame(client.get(), 1, "after-size-limit");
+
+    auto disconnected = std::async(std::launch::async, [&] { return proxy.synthesize_tts("disconnect", "zahar", 2000); });
+    tts_request_id(state, 4);
+    FakeWsLink(state).close();
+    require(disconnected.wait_for(1s) == std::future_status::ready, "disconnect must wake TTS before its timeout");
+    const auto closed = disconnected.get();
+    require(!closed.ok && closed.wav_bytes.empty() && closed.error == "Uniproxy session closed",
+            "disconnect must report the session closure to pending TTS");
+    require(!proxy.synthesize_tts("after disconnect").ok, "closed upstream must no longer be available to TTS");
+}
+
+void keeps_concurrent_tts_streams_isolated() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    IntentRouter router;
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(proxy.start(), "concurrent TTS proxy must start");
+    ProxyRunner runner(proxy);
+    const Fd client(connect_proxy(proxy.bound_port()));
+    proxy_handshake(client.get());
+    auto first = std::async(std::launch::async, [&] { return proxy.synthesize_tts("first", "zahar", 2000); });
+    const auto first_id = tts_request_id(state, 1);
+    auto second = std::async(std::launch::async, [&] { return proxy.synthesize_tts("second", "zahar", 2000); });
+    const auto second_id = tts_request_id(state, 2);
+    require(first_id != second_id, "concurrent TTS requests must have distinct message IDs");
+    send_masked_frame(client.get(), 1, "normal-maind-request");
+    state->wait_for_sent(3);
+    {
+        std::lock_guard lock(state->mutex);
+        require(state->sent[2].payload == "normal-maind-request", "client relay must work while TTS requests are pending");
+    }
+    state->push({WsFrameOpcode::Text, tts_speak(second_id, 43)});
+    state->push({WsFrameOpcode::Text, tts_speak(first_id, 42)});
+    state->push({WsFrameOpcode::Binary, std::string("\x00\x00\x00\x2b", 4) + "second"});
+    state->push({WsFrameOpcode::Binary, std::string("\x00\x00\x00\x2a", 4) + "first"});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":43}})"});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":42}})"});
+    state->push({WsFrameOpcode::Binary, std::string("\x00\x00\x00\x2c", 4) + "alice"});
+    const auto first_result = first.get();
+    const auto second_result = second.get();
+    require(first_result.ok && second_result.ok && first_result.wav_bytes.substr(44) == "first" &&
+            second_result.wav_bytes.substr(44) == "second", "out-of-order TTS responses must remain isolated by stream ID");
+    expect_server_frame(client.get(), 2, std::string("\x00\x00\x00\x2c", 4) + "alice");
+}
+
 void upstream_dialer_fails_closed_without_ca_or_wss() {
     std::ostringstream logs;
     core::Logger logger(logs);
@@ -702,6 +1229,7 @@ void upstream_dialer_fails_closed_without_ca_or_wss() {
 
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
+        {"LocalWeightedClassifier.RoutesPersonalAndAgenticQueriesToDotAndGeneralToAlice", routes_personal_and_agentic_queries_to_dot_and_general_to_alice},
         {"IntentRouter.MatchesExplicitDotTriggersAndStripsPrefix", matches_explicit_dot_triggers_and_strips_prefix},
         {"IntentRouter.FastPathsHouseholdCommandsToAliceWithoutCallingClassifier", fast_paths_household_commands_to_alice_without_calling_classifier},
         {"IntentRouter.DelegatesAmbiguousQueriesToClassifier", delegates_ambiguous_queries_to_classifier},
@@ -709,7 +1237,20 @@ int main() {
         {"HttpRouteClassifier.ParsesValidJsonAndFailsOpenOnMalformedOrSlowServer", parses_valid_json_and_fails_open_on_malformed_or_slow_server},
         {"HttpRouteClassifier.RejectsInvalidEndpointsAndBoundsHttpTimeouts", rejects_invalid_endpoints_and_bounds_http_timeouts},
         {"UniproxyInspector.ExtractsFinalAsrUtteranceAndIgnoresPartial", extracts_final_asr_utterance_and_ignores_partial},
+        {"UniproxySuppression.DropsDotVinsAndBinaryTtsWhilePreservingAsrAndAlice", drops_dot_vins_and_binary_tts_while_preserving_asr_and_alice},
+        {"UniproxySuppression.ParsesDirectiveMetadataAndRejectsInvalidStreamIds", parses_directive_metadata_and_rejects_invalid_stream_ids},
+        {"UniproxySuppression.BoundsSuppressionRefsAndStreamsInFifoOrder", bounds_suppression_refs_and_streams_in_fifo_order},
+        {"UniproxyTts.GeneratesValidRfc4122UuidV4", generates_valid_rfc4122_uuid_v4},
+        {"UniproxyTts.BuildsGenerateEventAndWrapsValidWav", builds_generate_event_and_wraps_valid_wav},
+        {"UniproxyProxy.AllowsImmediateRebindOnSamePort", allows_immediate_rebind_on_same_port},
         {"UniproxyProxy.RelaysTextAndBinaryFramesBidirectionallyOverLoopback", relays_text_and_binary_frames_bidirectionally_over_loopback},
+        {"UniproxyProxy.SuppressesDotReplyEndToEndWhenEnabled", suppresses_dot_reply_end_to_end_when_enabled},
+        {"UniproxyProxy.SuppressesAccidentalWakeWordWhileBusyWithDot", suppresses_accidental_wake_word_while_busy_with_dot},
+        {"UniproxyProxy.SynthesizesTtsViaActiveUpstreamWithoutLeakingFramesToClient", synthesizes_tts_via_active_upstream_without_leaking_frames_to_client},
+        {"UniproxyProxy.CompletesTtsOnChunkIdleWithoutJsonStreamControl", completes_tts_on_chunk_idle_without_json_stream_control},
+        {"UniproxyProxy.FailsFastOnSystemExceptionForSyntheticTts", fails_fast_on_system_exception_for_synthetic_tts},
+        {"UniproxyProxy.HandlesTtsTimeoutEmptyAudioSizeLimitAndDisconnect", handles_tts_timeout_empty_audio_size_limit_and_disconnect},
+        {"UniproxyProxy.KeepsConcurrentTtsStreamsIsolated", keeps_concurrent_tts_streams_isolated},
         {"UniproxyProxy.UpstreamDialerFailsClosedWithoutCaOrWss", upstream_dialer_fails_closed_without_ca_or_wss}
     };
     int failed = 0;

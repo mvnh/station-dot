@@ -62,6 +62,7 @@ target_compile_options(dot_station_conversation PRIVATE -Wall -Wextra -Wpedantic
 add_library(dot_station_router STATIC
     src/router/intent_router.cpp
     src/router/http_route_classifier.cpp
+    src/router/local_classifier.cpp
     src/router/uniproxy_protocol.cpp
     src/router/uniproxy_proxy.cpp
 )
@@ -86,6 +87,6 @@ if(DOT_STATION_BUILD_TESTS)
     target_link_libraries(conversation_test PRIVATE dot_station_conversation)
     add_test(NAME conversation_test COMMAND conversation_test)
     add_executable(router_test tests/router_test.cpp)
-    target_link_libraries(router_test PRIVATE dot_station_router)
+    target_link_libraries(router_test PRIVATE dot_station_router nlohmann_json::nlohmann_json)
     add_test(NAME router_test COMMAND router_test)
 endif()

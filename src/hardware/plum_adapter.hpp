@@ -6,11 +6,14 @@
 #include "hardware/double_tap_detector.hpp"
 #include "hardware/ihardware.hpp"
 
+#include <array>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <sys/types.h>
+#include <thread>
 
 namespace dot_station::hardware {
 
@@ -28,11 +31,20 @@ public:
                            const std::function<bool()>& stop_requested);
 
 private:
+    using RingRgb = std::array<std::array<int, 3>, 3>;
+    bool write_leds(const RingRgb& rings, bool restore_trigger = false);
+    void animate_leds();
+
     core::Logger& logger_;
     DoubleTapDetector double_tap_;
     std::string led_root_;
     std::string aplay_path_;
     std::atomic<bool> muted_{false};
+    std::mutex led_mutex_;
+    std::condition_variable led_cv_;
+    LedState current_led_ = LedState::Off;
+    bool led_stop_ = false;
+    std::thread led_thread_;
     std::mutex playback_mutex_;
     std::mutex pid_mutex_;
     pid_t pid_ = -1;
