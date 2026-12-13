@@ -94,7 +94,8 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
                 return syntax_error();
             }
             section = trim(line.substr(1, line.size() - 2));
-            if ((section != "slack" && section != "speech" && section != "hardware" && section != "runtime") ||
+            if ((section != "slack" && section != "speech" && section != "hardware" && section != "runtime" &&
+                 section != "router") ||
                 !sections.insert(section).second) {
                 return syntax_error();
             }
@@ -109,7 +110,8 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
         if (!keys.insert(section + "." + std::string(key)).second) {
             return syntax_error();
         }
-        if (section == "hardware" && key == "double_tap_window_ms") {
+        if ((section == "hardware" && key == "double_tap_window_ms") ||
+            (section == "router" && key == "uniproxy_proxy_port")) {
             auto number = raw_value;
             if (number.empty()) {
                 return syntax_error();
@@ -120,7 +122,8 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
                     return syntax_error();
                 }
             }
-            const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), cfg.double_tap_window_ms);
+            auto& destination = section == "hardware" ? cfg.double_tap_window_ms : cfg.uniproxy_proxy_port;
+            const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), destination);
             if (error != std::errc{} || end != number.data() + number.size() ||
                 (number.size() > 1 && number.front() == '0') ||
                 (number.size() > 2 && number.starts_with("-0"))) {
@@ -146,6 +149,10 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
             cfg.state_dir = *value;
         } else if (section == "runtime" && key == "ca_bundle_path") {
             cfg.ca_bundle_path = *value;
+        } else if (section == "router" && key == "uniproxy_upstream_url") {
+            cfg.uniproxy_upstream_url = *value;
+        } else if (section == "router" && key == "classifier_url") {
+            cfg.classifier_url = *value;
         } else if (section == "runtime" && key == "log_level") {
             if (*value == "debug") cfg.log_level = LogLevel::Debug;
             else if (*value == "info") cfg.log_level = LogLevel::Info;
@@ -195,6 +202,15 @@ ConfigResult parse_config_toml(std::string_view toml_text, const EnvLookup& env_
     }
     if (cfg.double_tap_window_ms < 150 || cfg.double_tap_window_ms > 1000) {
         return failure("hardware.double_tap_window_ms must be between 150 and 1000");
+    }
+    if (cfg.uniproxy_proxy_port < 1024 || cfg.uniproxy_proxy_port > 65535) {
+        return failure("router.uniproxy_proxy_port must be between 1024 and 65535");
+    }
+    if (!cfg.uniproxy_upstream_url.starts_with("wss://")) {
+        return failure("router.uniproxy_upstream_url must start with wss://");
+    }
+    if (!cfg.classifier_url.empty() && !cfg.classifier_url.starts_with("http://")) {
+        return failure("router.classifier_url must start with http://");
     }
     return {std::move(cfg), {}};
 }

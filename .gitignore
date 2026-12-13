@@ -2,6 +2,7 @@
 /build/
 /build-host/
 /build-plum/
+/dist/
 cmake-build-*/
 out/
 *.o
@@ -16,6 +17,7 @@ config.toml
 credentials/
 state/
 *.wav
+!/assets/notification.wav
 *.pcm
 *.mp3
 

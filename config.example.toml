@@ -10,6 +10,12 @@ server_url = "http://192.168.1.10:8088"
 [hardware]
 double_tap_window_ms = 400
 
+[router]
+uniproxy_proxy_port = 18080
+uniproxy_upstream_url = "wss://uniproxy.alice.yandex.net/uni.ws"
+# Optional HTTP intent classifier; empty uses deterministic rules only.
+classifier_url = ""
+
 [runtime]
 state_dir = "/data/opt/dot-station/state"
 log_level = "info"

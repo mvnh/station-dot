@@ -191,6 +191,40 @@ void config_ca_bundle_path_parses_overrides_and_defaults() {
     }
 }
 
+void config_router_fields_parse_default_and_reject_invalid_values() {
+    const auto defaults = parse_config_toml(valid_toml());
+    require(defaults.ok() && defaults.config->uniproxy_proxy_port == 18080 &&
+            defaults.config->uniproxy_upstream_url == "wss://uniproxy.alice.yandex.net/uni.ws" &&
+            defaults.config->classifier_url.empty(), "omitted router section must preserve defaults");
+    const auto empty = parse_config_toml(valid_toml() + "\n[router]\n");
+    require(empty.ok() && empty.config->uniproxy_proxy_port == 18080 && empty.config->classifier_url.empty(),
+            "empty router section must preserve defaults");
+    const auto text = valid_toml() + R"toml(
+[router]
+uniproxy_proxy_port = 19090
+uniproxy_upstream_url = "wss://upstream.example.test/uni.ws"
+classifier_url = "http://127.0.0.1:8088/v1/route"
+)toml";
+    const auto parsed = parse_config_toml(text);
+    require(parsed.ok() && parsed.config->uniproxy_proxy_port == 19090 &&
+            parsed.config->uniproxy_upstream_url == "wss://upstream.example.test/uni.ws" &&
+            parsed.config->classifier_url == "http://127.0.0.1:8088/v1/route", "all router fields must parse");
+    for (const auto port : {"1024", "65535"}) {
+        require(parse_config_toml(replacing(text, "19090", port)).ok(), "inclusive proxy port boundaries must pass");
+    }
+    for (const auto port : {"0", "1023", "65536", "-1", "999999999999999", "19090junk", "019090", "\"19090\""}) {
+        require(!parse_config_toml(replacing(text, "19090", port)).ok(), "invalid proxy ports must fail");
+    }
+    for (const auto url : {"http://upstream.test", "ws://upstream.test", "https://upstream.test", ""}) {
+        require(!parse_config_toml(replacing(text, "wss://upstream.example.test/uni.ws", url)).ok(),
+                "upstream must require wss scheme");
+    }
+    require(parse_config_toml(replacing(text, "http://127.0.0.1:8088/v1/route", "")).ok(),
+            "empty classifier URL must be optional");
+    require(!parse_config_toml(replacing(text, "http://127.0.0.1:8088/v1/route", "https://classifier.test")).ok(),
+            "classifier must require http scheme");
+}
+
 void logger_filters_by_level_and_formats() {
     std::ostringstream out;
     Logger logger(out, LogLevel::Warn);
@@ -218,6 +252,7 @@ int main() {
         {"Config.RejectsMalformedInput", config_rejects_malformed_input},
         {"Config.DefaultsAndEscapes", config_defaults_and_escapes},
         {"Config.CaBundlePathParsesOverridesAndDefaults", config_ca_bundle_path_parses_overrides_and_defaults},
+        {"Config.RouterFieldsParseDefaultAndRejectInvalidValues", config_router_fields_parse_default_and_reject_invalid_values},
         {"Logger.FiltersByLevelAndFormats", logger_filters_by_level_and_formats},
     };
     int failed = 0;

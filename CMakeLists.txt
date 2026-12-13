@@ -59,8 +59,17 @@ add_library(dot_station_conversation STATIC src/conversation/dialog_fsm.cpp)
 target_link_libraries(dot_station_conversation PUBLIC dot_station_core dot_station_bridge dot_station_hardware)
 target_compile_options(dot_station_conversation PRIVATE -Wall -Wextra -Wpedantic)
 
+add_library(dot_station_router STATIC
+    src/router/intent_router.cpp
+    src/router/http_route_classifier.cpp
+    src/router/uniproxy_protocol.cpp
+    src/router/uniproxy_proxy.cpp
+)
+target_link_libraries(dot_station_router PUBLIC dot_station_core PRIVATE nlohmann_json::nlohmann_json mbedtls)
+target_compile_options(dot_station_router PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(dot-station src/main.cpp)
-target_link_libraries(dot-station PRIVATE dot_station_conversation dot_station_voice)
+target_link_libraries(dot-station PRIVATE dot_station_conversation dot_station_voice dot_station_router)
 
 if(DOT_STATION_BUILD_TESTS)
     enable_testing()
@@ -76,4 +85,7 @@ if(DOT_STATION_BUILD_TESTS)
     add_executable(conversation_test tests/conversation_test.cpp)
     target_link_libraries(conversation_test PRIVATE dot_station_conversation)
     add_test(NAME conversation_test COMMAND conversation_test)
+    add_executable(router_test tests/router_test.cpp)
+    target_link_libraries(router_test PRIVATE dot_station_router)
+    add_test(NAME router_test COMMAND router_test)
 endif()

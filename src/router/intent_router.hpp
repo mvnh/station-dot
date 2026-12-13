@@ -1,0 +1,46 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace dot_station::router {
+
+enum class RouteTarget { Alice, Dot };
+
+enum class RouteSource {
+    ExplicitDotRule,
+    ExplicitAliceRule,
+    Classifier,
+    FailOpenDefault,
+};
+
+struct RouteDecision {
+    RouteTarget target = RouteTarget::Alice;
+    RouteSource source = RouteSource::FailOpenDefault;
+    std::string forwarded_text;
+    std::string reason;
+};
+
+struct ClassifierResult {
+    bool ok = false;
+    RouteTarget target = RouteTarget::Alice;
+    std::string reason;
+};
+
+class IRouteClassifier {
+public:
+    virtual ~IRouteClassifier() = default;
+    virtual ClassifierResult classify(std::string_view utterance, int timeout_ms) = 0;
+};
+
+class IntentRouter {
+public:
+    explicit IntentRouter(IRouteClassifier* classifier = nullptr, int classifier_timeout_ms = 800);
+    RouteDecision route(std::string_view utterance) const;
+
+private:
+    IRouteClassifier* classifier_;
+    int classifier_timeout_ms_;
+};
+
+} // namespace dot_station::router

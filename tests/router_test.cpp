@@ -1,0 +1,726 @@
+#include "router/http_route_classifier.hpp"
+#include "router/intent_router.hpp"
+#include "router/uniproxy_protocol.hpp"
+#include "router/uniproxy_proxy.hpp"
+
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <fcntl.h>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sstream>
+#include <stdexcept>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <thread>
+#include <tuple>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace dot_station;
+using namespace router;
+using namespace std::chrono_literals;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+class FakeClassifier : public IRouteClassifier {
+public:
+    ClassifierResult result{true, RouteTarget::Dot, "personal"};
+    int call_count = 0;
+    int timeout_ms = 0;
+    std::string text;
+    bool throws = false;
+    ClassifierResult classify(std::string_view utterance, int timeout) override {
+        ++call_count;
+        text = utterance;
+        timeout_ms = timeout;
+        if (throws) throw std::runtime_error("classifier failed");
+        return result;
+    }
+};
+
+void matches_explicit_dot_triggers_and_strips_prefix() {
+    FakeClassifier classifier;
+    IntentRouter router(&classifier);
+    const std::vector<std::pair<std::string, std::string>> examples{
+        {"Алиса, поручи Доту найти вакансии на хедхантере", "найти вакансии на хедхантере"},
+        {"Спроси у Дота, что по задачам", "что по задачам"},
+        {"Дот, проверь почту", "проверь почту"},
+        {"  АЛИСА!: Попроси Дота: - Проверить Ёлку и API \n", "Проверить Ёлку и API"},
+        {"Передай Доту - Мой Ответ", "Мой Ответ"},
+        {"Скажи Доту, включи свет", "включи свет"},
+        {"Напомни Доту: Таймер", "Таймер"},
+        {"ДОТ: ЁЖИК", "ЁЖИК"},
+        {"дот проверь почту", "проверь почту"},
+        {"Алиса. поручи доту: Задачу", "Задачу"},
+        {"алиса\tдот, Задачу", "Задачу"}
+    };
+    for (const auto& [text, payload] : examples) {
+        const auto decision = router.route(text);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
+                "explicit Dot trigger must win even over household phrases");
+        require(decision.forwarded_text == payload, "trigger must be stripped without changing payload case");
+        require(decision.reason == "explicit dot trigger", "explicit Dot reason must match");
+    }
+    require(classifier.call_count == 0, "explicit Dot triggers must bypass classifier");
+    for (const auto text : {"дотянуться до полки", "ДОТОМ", "Алисада дот, проверь", "дот-проверь", "дот"}) {
+        const auto decision = router.route(text);
+        require(decision.source == RouteSource::Classifier, "unrelated words must not match Dot or wake-word prefixes");
+    }
+    for (const auto text : {"  Алиса, поручи Доту: -  ", "Спроси у Дота", "Дот,"}) {
+        const auto decision = router.route(text);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::FailOpenDefault &&
+                decision.reason == "empty dot payload", "empty explicit Dot payload must fail open");
+    }
+    const auto empty = router.route(" \t\r\n\v\f ");
+    require(empty.target == RouteTarget::Alice && empty.source == RouteSource::FailOpenDefault &&
+            empty.forwarded_text.empty() && empty.reason == "empty utterance", "whitespace must fail open empty");
+    require(classifier.call_count == 5, "empty payloads and utterances must bypass classifier");
+}
+
+void fast_paths_household_commands_to_alice_without_calling_classifier() {
+    FakeClassifier classifier;
+    IntentRouter router(&classifier);
+    for (const auto text : {"включи свет", "Алиса, поставь таймер на 5 минут", "какая погода", "стоп",
+                            "Выключи Свет в спальне", "поставь будильник", "отмени таймер", "отмени будильник",
+                            "скажи сколько времени", "который час", "следующий трек", "предыдущий трек",
+                            "ГРОМЧЕ", "тише на два деления", "хватит!", "пауза.", "продолжи, пожалуйста"}) {
+        const auto decision = router.route(text);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule,
+                "household command must take explicit Alice fast-path");
+        require(decision.forwarded_text == text && decision.reason == "household fast-path",
+                "household fast-path must preserve original utterance");
+    }
+    require(classifier.call_count == 0, "household fast-path must NEVER call classifier");
+    for (const auto text : {"стопка книг", "тишеход", "продолжительность", "громчеMusic"}) {
+        require(router.route(text).source == RouteSource::Classifier, "household command prefix needs a word boundary");
+    }
+}
+
+void delegates_ambiguous_queries_to_classifier() {
+    FakeClassifier classifier;
+    IntentRouter router(&classifier);
+    const auto personal = router.route("  посмотри какие вакансии сейчас есть на рынке \n");
+    require(personal.target == RouteTarget::Dot && personal.source == RouteSource::Classifier &&
+            personal.reason == "personal" && personal.forwarded_text == "посмотри какие вакансии сейчас есть на рынке",
+            "ambiguous personal query must use classifier Dot result");
+    require(classifier.text == personal.forwarded_text && classifier.timeout_ms == 800,
+            "classifier must receive trimmed original text and default deadline");
+    classifier.result = {true, RouteTarget::Alice, "general"};
+    const auto general = router.route("что такое анархизм");
+    require(general.target == RouteTarget::Alice && general.source == RouteSource::Classifier &&
+            general.reason == "general" && classifier.call_count == 2, "general query must use classifier Alice result");
+    for (const auto [requested, expected] : {std::pair{-100, 50}, {0, 50}, {120, 120}, {9999, 800}}) {
+        IntentRouter bounded(&classifier, requested);
+        bounded.route("ЁЖИК и ASCII");
+        require(classifier.timeout_ms == expected && classifier.text == "ЁЖИК и ASCII",
+                "classifier timeout must clamp to [50, 800] and original case must survive");
+    }
+}
+
+void fails_open_to_alice_on_classifier_error_or_timeout() {
+    FakeClassifier classifier;
+    classifier.result = {false, RouteTarget::Dot, "timeout"};
+    IntentRouter router(&classifier, 120);
+    const auto failed = router.route("  Проверь задачи \t");
+    require(failed.target == RouteTarget::Alice && failed.source == RouteSource::FailOpenDefault,
+            "failed classifier must fail open to Alice, never Dot");
+    require(failed.forwarded_text == "Проверь задачи" && failed.reason == "classifier unavailable",
+            "classifier failure must preserve trimmed original utterance");
+    classifier.throws = true;
+    const auto thrown = router.route("Проверь задачи");
+    require(thrown.target == RouteTarget::Alice && thrown.source == RouteSource::FailOpenDefault,
+            "throwing classifier must also fail open");
+    const auto missing = IntentRouter{}.route("  Проверь задачи  ");
+    require(missing.target == RouteTarget::Alice && missing.source == RouteSource::FailOpenDefault &&
+            missing.reason == "no classifier" && missing.forwarded_text == "Проверь задачи",
+            "null classifier must fail open to Alice");
+}
+
+class Fd {
+public:
+    explicit Fd(int fd) : fd_(fd) {}
+    ~Fd() { if (fd_ >= 0) ::close(fd_); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    int get() const { return fd_; }
+private:
+    int fd_;
+};
+
+struct Exchange {
+    std::string response;
+    std::chrono::milliseconds delay{0};
+    bool trickle = false;
+};
+
+class LoopbackServer {
+public:
+    explicit LoopbackServer(std::vector<Exchange> exchanges)
+        : listener_(::socket(AF_INET, SOCK_STREAM, 0)), exchanges_(std::move(exchanges)) {
+        require(listener_.get() >= 0, "loopback socket must open");
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        require(::bind(listener_.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+                "loopback bind must succeed");
+        require(::listen(listener_.get(), 8) == 0 && ::fcntl(listener_.get(), F_SETFL, O_NONBLOCK) == 0,
+                "loopback listener must be nonblocking");
+        socklen_t size = sizeof(address);
+        require(::getsockname(listener_.get(), reinterpret_cast<sockaddr*>(&address), &size) == 0,
+                "loopback ephemeral port must be available");
+        url_ = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/v1/route?model=local";
+        worker_ = std::thread([this] {
+            try { serve(); }
+            catch (...) { error_ = std::current_exception(); }
+        });
+    }
+    ~LoopbackServer() {
+        stopping_.store(true);
+        if (worker_.joinable()) worker_.join();
+    }
+    const std::string& url() const { return url_; }
+    void finish() {
+        worker_.join();
+        if (error_) std::rethrow_exception(error_);
+    }
+
+private:
+    void serve() {
+        for (const auto& exchange : exchanges_) {
+            int accepted = -1;
+            while (accepted < 0) {
+                if (stopping_.load()) return;
+                pollfd incoming{listener_.get(), POLLIN, 0};
+                const auto ready = ::poll(&incoming, 1, 50);
+                if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
+                require(ready > 0, "loopback poll must succeed");
+                accepted = ::accept(listener_.get(), nullptr, nullptr);
+                if (accepted < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+                require(accepted >= 0, "loopback accept must succeed");
+            }
+            const Fd peer(accepted);
+            require(::fcntl(peer.get(), F_SETFL, 0) == 0, "loopback peer must be blocking");
+            const timeval timeout{2, 0};
+            require(::setsockopt(peer.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+                    ::setsockopt(peer.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0,
+                    "loopback I/O must be bounded");
+#ifdef SO_NOSIGPIPE
+            const int enabled = 1;
+            require(::setsockopt(peer.get(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) == 0,
+                    "loopback SIGPIPE protection must set");
+#endif
+            std::string request;
+            auto receive = [&] {
+                std::array<char, 4096> bytes;
+                ssize_t count;
+                do { count = ::recv(peer.get(), bytes.data(), bytes.size(), 0); } while (count < 0 && errno == EINTR);
+                require(count > 0, "classifier request must be complete");
+                request.append(bytes.data(), static_cast<std::size_t>(count));
+                require(request.size() < 128 * 1024, "classifier request must stay bounded");
+            };
+            while (request.find("\r\n\r\n") == std::string::npos) receive();
+            const auto header_end = request.find("\r\n\r\n");
+            const auto length_header = request.find("Content-Length: ");
+            require(length_header != std::string::npos, "request must carry Content-Length");
+            const auto start = length_header + std::string_view("Content-Length: ").size();
+            const auto end = request.find("\r\n", start);
+            std::size_t length = 0;
+            const auto [parsed, error] = std::from_chars(request.data() + start, request.data() + end, length);
+            require(error == std::errc{} && parsed == request.data() + end && length < 64 * 1024,
+                    "request Content-Length must be valid");
+            while (request.size() < header_end + 4 + length) receive();
+            require(request.starts_with("POST /v1/route?model=local HTTP/1.1\r\n"), "endpoint path and query must survive");
+            require(request.find("\r\nConnection: close\r\n") != std::string::npos &&
+                    request.find("\r\nContent-Type: application/json\r\n") != std::string::npos &&
+                    request.find("\r\nHost: 127.0.0.1:") != std::string::npos, "request headers must match contract");
+            require(request.substr(header_end + 4, length) == "{\"text\":\"Проверь \\\"задачи\\\"\\nЁ\"}",
+                    "JSON text must preserve UTF-8 and escape quotes and newlines");
+            std::this_thread::sleep_for(exchange.delay);
+            std::string_view response(exchange.response);
+            bool sent_headers = false;
+            while (!response.empty()) {
+                std::size_t count = response.size();
+                if (exchange.trickle) {
+                    count = sent_headers ? 1 : response.find("\r\n\r\n") + 4;
+                    if (sent_headers) std::this_thread::sleep_for(30ms);
+                }
+#ifdef MSG_NOSIGNAL
+                constexpr int flags = MSG_NOSIGNAL;
+#else
+                constexpr int flags = 0;
+#endif
+                const auto sent = ::send(peer.get(), response.data(), count, flags);
+                if (sent < 0 && errno == EINTR) continue;
+                if (sent <= 0) break; // Deadline tests deliberately close before the server finishes.
+                response.remove_prefix(static_cast<std::size_t>(sent));
+                if (exchange.trickle && !sent_headers && static_cast<std::size_t>(sent) == count) sent_headers = true;
+            }
+        }
+    }
+    Fd listener_;
+    std::vector<Exchange> exchanges_;
+    std::string url_;
+    std::thread worker_;
+    std::exception_ptr error_;
+    std::atomic<bool> stopping_{false};
+};
+
+std::string response(std::string_view body, int status = 200) {
+    return "HTTP/1.1 " + std::to_string(status) + " Test\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + std::string(body);
+}
+
+constexpr std::string_view query = "Проверь \"задачи\"\nЁ";
+
+void parses_valid_json_and_fails_open_on_malformed_or_slow_server() {
+    std::vector<Exchange> exchanges{
+        {response(R"({"route":"dot","reason":"personal"})")},
+        {response(R"({"route":"alice","reason":"general"})")},
+        {response(R"({"route":"dot"})")}
+    };
+    const std::vector<std::string> invalid{
+        R"({"route":"unknown"})", "{bad", "[]", "null", R"({})", R"({"route":1})",
+        R"({"route":"Dot"})", R"({"route":"dot","reason":false})", R"({"route":null})"
+    };
+    for (const auto& json : invalid) exchanges.push_back({response(json)});
+    const std::vector<std::string> invalid_http{
+        response(R"({"route":"dot"})", 503),
+        "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{bad",
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\ngarbage\r\n",
+        "not HTTP\r\n\r\n"
+    };
+    for (const auto& wire : invalid_http) exchanges.push_back({wire});
+    exchanges.push_back({"HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n"
+                         "f;extension=ok\r\n{\"route\":\"dot\"}\r\n0\r\nX-Test: done\r\n\r\n"});
+    exchanges.push_back({"HTTP/1.0 200 OK\r\n\r\n{\"route\":\"alice\"}"});
+    LoopbackServer server(std::move(exchanges));
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    HttpRouteClassifier client(server.url(), logger);
+    const auto dot = client.classify(query, 800);
+    require(dot.ok && dot.target == RouteTarget::Dot && dot.reason == "personal", "valid Dot JSON must classify");
+    const auto alice = client.classify(query, 800);
+    require(alice.ok && alice.target == RouteTarget::Alice && alice.reason == "general", "valid Alice JSON must classify");
+    const auto no_reason = client.classify(query, 800);
+    require(no_reason.ok && no_reason.target == RouteTarget::Dot && no_reason.reason.empty(), "reason must be optional");
+    for (std::size_t i = 0; i < invalid.size() + invalid_http.size(); ++i) {
+        const auto failed = client.classify(query, 800);
+        require(!failed.ok && failed.target == RouteTarget::Alice, "malformed JSON, schema, HTTP or status must fail open");
+    }
+    const auto chunked = client.classify(query, 800);
+    require(chunked.ok && chunked.target == RouteTarget::Dot, "chunked JSON with extensions and trailers must decode");
+    const auto closed = client.classify(query, 800);
+    require(closed.ok && closed.target == RouteTarget::Alice, "connection-close JSON must decode");
+    server.finish();
+    require(logs.str().find(query) == std::string::npos, "classifier errors must not log utterances");
+
+    for (const auto trickle : {false, true}) {
+        LoopbackServer slow({{response(R"({"route":"dot","reason":"personal"})"), trickle ? 0ms : 350ms, trickle}});
+        HttpRouteClassifier slow_client(slow.url(), logger);
+        const auto start = std::chrono::steady_clock::now();
+        const auto failed = slow_client.classify(query, 120);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        require(!failed.ok && failed.target == RouteTarget::Alice, "slow or trickled server must fail open");
+        require(elapsed >= 70ms && elapsed < 180ms, "one 120 ms total deadline must bound delayed and trickled bodies");
+        slow.finish();
+    }
+    LoopbackServer slow({{response(R"({"route":"dot"})"), 350ms}});
+    HttpRouteClassifier slow_client(slow.url(), logger);
+    IntentRouter router(&slow_client, 120);
+    const auto routed = router.route(query);
+    require(routed.target == RouteTarget::Alice && routed.source == RouteSource::FailOpenDefault &&
+            routed.forwarded_text == query, "HTTP timeout must fail open through IntentRouter with original text");
+    slow.finish();
+}
+
+void rejects_invalid_endpoints_and_bounds_http_timeouts() {
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    for (const auto url : {"http://", "https://127.0.0.1/route", "http://host:0/route", "http://host:65536/route",
+                           "http://host:abc/route", "http://host:/route", "http://user@host/route",
+                           "http://host/route\r\nX: injected", "http://host/rou te", "http://host/path#fragment",
+                           "http://[bad]/route", "http://host\\path", "http://host:80:90/route", "http://host?query"}) {
+        HttpRouteClassifier invalid(url, logger);
+        const auto result = invalid.classify(query, 800);
+        require(!result.ok && result.target == RouteTarget::Alice, "invalid endpoint must fail open without connecting");
+    }
+    for (const auto [requested, delay, minimum, maximum] : {
+             std::tuple{-100, 350ms, 20ms, 110ms}, std::tuple{10000, 950ms, 700ms, 870ms}}) {
+        LoopbackServer slow({{response(R"({"route":"dot"})"), delay}});
+        HttpRouteClassifier client(slow.url(), logger);
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = client.classify(query, requested);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        require(!result.ok && result.target == RouteTarget::Alice && elapsed >= minimum && elapsed < maximum,
+                "HTTP timeout must clamp to [50, 800] ms");
+        slow.finish();
+    }
+    LoopbackServer unused({});
+    HttpRouteClassifier client(unused.url(), logger);
+    require(!client.classify(std::string(1, static_cast<char>(0xff)), 800).ok,
+            "invalid UTF-8 must fail without throwing or sending");
+    unused.finish();
+}
+
+constexpr std::string_view final_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Алиса, поручи Доту найти вакансии"}]}}})";
+constexpr std::string_view partial_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":false,"recognition":[{"normalized":"Алиса, поручи Доту найти вакансии"}]}}})";
+
+void extracts_final_asr_utterance_and_ignores_partial() {
+    require(!extract_uniproxy_asr_utterance(partial_asr), "partial ASR.Result must NEVER route");
+    const auto utterance = extract_uniproxy_asr_utterance(final_asr);
+    require(utterance && *utterance == "Алиса, поручи Доту найти вакансии", "final normalized utterance must extract");
+    const auto decision = IntentRouter{}.route(*utterance);
+    require(decision.target == RouteTarget::Dot && decision.forwarded_text == "найти вакансии",
+            "final ASR must route to Dot with stripped prefix");
+    const auto words = extract_uniproxy_asr_utterance(R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"words":[{"value":"Дот,"},{"value":"проверь"},{"value":"почту"}]}]}}})");
+    require(words && *words == "Дот, проверь почту", "word values must join with single spaces");
+    const auto fallback = extract_uniproxy_asr_utterance(R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"","words":[{"value":"стоп"}]}]}}})");
+    require(fallback && *fallback == "стоп", "empty normalized must fall back to words");
+    for (const auto text : {"not JSON", "[]", "null", R"({"directive":null})",
+            R"({"directive":{"header":[],"payload":{}}})",
+            R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"recognition":[{"normalized":"partial"}]}}})",
+            R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":"true","recognition":[{"normalized":"partial"}]}}})",
+            R"({"directive":{"header":{"namespace":"TTS","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"wrong"}]}}})",
+            R"({"directive":{"header":{"namespace":"ASR","name":"Partial"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"wrong"}]}}})",
+            R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[]}}})",
+            R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"words":[{"value":1}]}]}}})"}) {
+        require(!extract_uniproxy_asr_utterance(text), "malformed, non-ASR and non-final directives must be ignored");
+    }
+}
+
+struct FakeWsState {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<ProxyFrame> sent;
+    std::deque<ProxyFrame> incoming;
+    std::vector<RouteDecision> decisions;
+    std::string path;
+    bool closed = false;
+
+    void push(ProxyFrame frame) {
+        std::lock_guard lock(mutex);
+        incoming.push_back(std::move(frame));
+        changed.notify_all();
+    }
+    void wait_for_sent(std::size_t size) {
+        std::unique_lock lock(mutex);
+        require(changed.wait_for(lock, 2s, [&] { return sent.size() >= size; }), "upstream must receive all relayed frames");
+    }
+};
+
+class FakeWsLink : public IProxyWsLink {
+public:
+    explicit FakeWsLink(std::shared_ptr<FakeWsState> state) : state_(std::move(state)) {}
+    bool send_frame(const ProxyFrame& frame) override {
+        std::lock_guard lock(state_->mutex);
+        if (state_->closed) return false;
+        state_->sent.push_back(frame);
+        state_->changed.notify_all();
+        return true;
+    }
+    bridge::WsRecvResult recv_frame() override {
+        std::unique_lock lock(state_->mutex);
+        state_->changed.wait_for(lock, 50ms, [&] { return state_->closed || !state_->incoming.empty(); });
+        if (state_->closed) return {};
+        if (state_->incoming.empty()) return {bridge::WsRecvStatus::Timeout, {}};
+        auto frame = std::move(state_->incoming.front());
+        state_->incoming.pop_front();
+        return {bridge::WsRecvStatus::Frame, {frame.opcode, std::move(frame.payload)}};
+    }
+    void close() override {
+        std::lock_guard lock(state_->mutex);
+        state_->closed = true;
+        state_->changed.notify_all();
+    }
+private:
+    std::shared_ptr<FakeWsState> state_;
+};
+
+class ProxyRunner {
+public:
+    explicit ProxyRunner(UniproxyProxy& proxy) : proxy_(proxy), worker_([&] { proxy_.run(stopping_); }) {}
+    ~ProxyRunner() {
+        stopping_.store(true);
+        proxy_.stop();
+        worker_.join();
+    }
+    void request_stop() { stopping_.store(true); }
+private:
+    UniproxyProxy& proxy_;
+    std::atomic<bool> stopping_{false};
+    std::thread worker_;
+};
+
+int connect_proxy(std::uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    require(fd >= 0, "proxy client socket must open");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    const timeval timeout{2, 0};
+    bool ready = ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+                 ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+#ifdef SO_NOSIGPIPE
+    const int enabled = 1;
+    ready = ready && ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) == 0;
+#endif
+    if (!ready || ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+        ::close(fd);
+        throw std::runtime_error("proxy client must connect over loopback");
+    }
+    return fd;
+}
+
+void socket_write(int fd, std::string_view bytes) {
+    while (!bytes.empty()) {
+#ifdef MSG_NOSIGNAL
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
+        const auto count = ::send(fd, bytes.data(), bytes.size(), flags);
+        if (count < 0 && errno == EINTR) continue;
+        require(count > 0, "proxy client write must succeed");
+        bytes.remove_prefix(static_cast<std::size_t>(count));
+    }
+}
+
+std::string socket_read(int fd, std::size_t size) {
+    std::string bytes(size, '\0');
+    std::size_t offset = 0;
+    while (offset < size) {
+        const auto count = ::recv(fd, bytes.data() + offset, size - offset, 0);
+        if (count < 0 && errno == EINTR) continue;
+        require(count > 0, "proxy client must receive complete frame");
+        offset += static_cast<std::size_t>(count);
+    }
+    return bytes;
+}
+
+void proxy_handshake(int fd) {
+    socket_write(fd, "GET /uni.ws?device=test HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                     "Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: uniproxy\r\n\r\n");
+    std::string response;
+    while (!response.ends_with("\r\n\r\n") && response.size() < 8192) response += socket_read(fd, 1);
+    require(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "server must upgrade WebSocket");
+    require(response.find("\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") != std::string::npos,
+            "server accept must match RFC 6455 SHA-1/Base64 golden value");
+    require(response.find("\r\nSec-WebSocket-Protocol: uniproxy\r\n") != std::string::npos,
+            "requested subprotocol must be echoed");
+}
+
+void send_masked_frame(int fd, unsigned opcode, std::string_view payload, bool fin = true) {
+    std::string wire(1, static_cast<char>((fin ? 0x80 : 0) | opcode));
+    const auto size = static_cast<std::uint64_t>(payload.size());
+    if (size < 126) wire += static_cast<char>(0x80 | size);
+    else {
+        const unsigned bytes = size <= 65535 ? 2 : 8;
+        wire += static_cast<char>(0x80 | (bytes == 2 ? 126 : 127));
+        for (unsigned i = bytes; i > 0; --i) wire += static_cast<char>(size >> ((i - 1) * 8));
+    }
+    constexpr std::array<unsigned char, 4> mask{0x37, 0xfa, 0x21, 0x3d};
+    wire.append(reinterpret_cast<const char*>(mask.data()), mask.size());
+    for (std::size_t i = 0; i < payload.size(); ++i) wire += static_cast<char>(static_cast<unsigned char>(payload[i]) ^ mask[i % 4]);
+    socket_write(fd, wire);
+}
+
+void expect_server_frame(int fd, unsigned opcode, std::string_view payload) {
+    const auto header = socket_read(fd, 2);
+    require(static_cast<unsigned char>(header[0]) == (0x80 | opcode), "server frame opcode and FIN must survive");
+    const auto second = static_cast<unsigned char>(header[1]);
+    require((second & 0x80) == 0, "server frames must be unmasked");
+    std::uint64_t size = second;
+    if (size >= 126) {
+        const auto length = socket_read(fd, size == 126 ? 2 : 8);
+        size = 0;
+        for (const unsigned char byte : length) size = (size << 8) | byte;
+    }
+    require(size == payload.size(), "server payload length must survive");
+    require(socket_read(fd, static_cast<std::size_t>(size)) == payload, "server payload must relay byte-for-byte");
+}
+
+void relays_text_and_binary_frames_bidirectionally_over_loopback() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs, core::LogLevel::Debug);
+    IntentRouter router;
+    auto dialer = [state](std::string_view path) {
+        std::lock_guard lock(state->mutex);
+        state->path = path;
+        return std::make_unique<FakeWsLink>(state);
+    };
+    UniproxyProxy proxy(0, router, logger, dialer, [state](const RouteDecision& decision) {
+        std::lock_guard lock(state->mutex);
+        state->decisions.push_back(decision);
+        state->changed.notify_all();
+        if (state->decisions.size() == 1) throw std::runtime_error("observer error");
+    });
+    require(proxy.start() && proxy.bound_port() != 0, "proxy must bind an ephemeral loopback port");
+    {
+        ProxyRunner runner(proxy);
+        const Fd client(connect_proxy(proxy.bound_port()));
+        proxy_handshake(client.get());
+        const std::string text = "maind UTF-8 Ё request";
+        std::string binary(257, '\0');
+        for (std::size_t i = 0; i < binary.size(); ++i) binary[i] = static_cast<char>(i);
+        send_masked_frame(client.get(), 1, text);
+        send_masked_frame(client.get(), 2, binary);
+        send_masked_frame(client.get(), 9, "client ping");
+        send_masked_frame(client.get(), 10, "client pong");
+        state->wait_for_sent(4);
+        {
+            std::lock_guard lock(state->mutex);
+            require(state->path == "/uni.ws?device=test", "upstream dialer must receive original path and query");
+            require(state->sent[0].opcode == WsFrameOpcode::Text && state->sent[0].payload == text,
+                    "masked client Text must reach upstream byte-for-byte");
+            require(state->sent[1].opcode == WsFrameOpcode::Binary && state->sent[1].payload == binary,
+                    "masked client Binary must reach upstream byte-for-byte");
+            require(state->sent[2].opcode == WsFrameOpcode::Ping && state->sent[2].payload == "client ping" &&
+                    state->sent[3].opcode == WsFrameOpcode::Pong && state->sent[3].payload == "client pong",
+                    "client Ping and Pong must relay untouched");
+        }
+        state->push({WsFrameOpcode::Text, std::string(partial_asr)});
+        state->push({WsFrameOpcode::Text, std::string(final_asr)});
+        state->push({WsFrameOpcode::Binary, binary});
+        state->push({WsFrameOpcode::Ping, "upstream ping"});
+        state->push({WsFrameOpcode::Pong, "upstream pong"});
+        state->push({WsFrameOpcode::Text, std::string(final_asr)});
+        state->push({WsFrameOpcode::Pong, "observer barrier"});
+        expect_server_frame(client.get(), 1, partial_asr);
+        expect_server_frame(client.get(), 1, final_asr);
+        expect_server_frame(client.get(), 2, binary);
+        expect_server_frame(client.get(), 9, "upstream ping");
+        expect_server_frame(client.get(), 10, "upstream pong");
+        expect_server_frame(client.get(), 1, final_asr);
+        expect_server_frame(client.get(), 10, "observer barrier");
+        {
+            std::unique_lock lock(state->mutex);
+            require(state->changed.wait_for(lock, 2s, [&] { return state->decisions.size() >= 2; }),
+                    "throwing observer must not prevent subsequent ASR routing or frame relay");
+            require(state->decisions.size() == 2, "partial ASR must not invoke observer");
+            for (const auto& decision : state->decisions) {
+                require(decision.target == RouteTarget::Dot && decision.forwarded_text == "найти вакансии",
+                        "observer must receive stripped Dot routing decision");
+            }
+        }
+        // Fragmentation and 64-bit lengths must preserve binary messages, including NULs.
+        const std::string large(70000, static_cast<char>(0xff));
+        send_masked_frame(client.get(), 2, std::string_view(large).substr(0, 66000), false);
+        send_masked_frame(client.get(), 0, std::string_view(large).substr(66000));
+        state->wait_for_sent(5);
+        {
+            std::lock_guard lock(state->mutex);
+            require(state->sent[4].opcode == WsFrameOpcode::Binary && state->sent[4].payload == large,
+                    "fragmented binary must reassemble without changing bytes");
+        }
+        state->push({WsFrameOpcode::Binary, large});
+        expect_server_frame(client.get(), 2, large);
+        send_masked_frame(client.get(), 8, std::string("\x03\xe8", 2));
+        state->wait_for_sent(6);
+        {
+            std::lock_guard lock(state->mutex);
+            require(state->sent[5].opcode == WsFrameOpcode::Close && state->sent[5].payload == std::string("\x03\xe8", 2),
+                    "client Close must relay upstream");
+        }
+    }
+    require(logs.str().find("binary frame bytes=257") != std::string::npos, "upstream binary size must log at Debug");
+    require(logs.str().find("[INFO] [proxy] route=Dot") != std::string::npos, "routed utterance must log at Info");
+
+    // A new session must also relay an upstream Close and shut down the blocked client reader.
+    state = std::make_shared<FakeWsState>();
+    UniproxyProxy closing(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(closing.start(), "second proxy must start");
+    {
+        ProxyRunner runner(closing);
+        const Fd client(connect_proxy(closing.bound_port()));
+        proxy_handshake(client.get());
+        state->push({WsFrameOpcode::Close, std::string("\x03\xe8", 2)});
+        expect_server_frame(client.get(), 8, std::string("\x03\xe8", 2));
+    }
+    // External stop must interrupt an idle session in both directions.
+    state = std::make_shared<FakeWsState>();
+    UniproxyProxy stopping(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    require(stopping.start(), "stop-test proxy must start");
+    {
+        ProxyRunner runner(stopping);
+        const Fd client(connect_proxy(stopping.bound_port()));
+        proxy_handshake(client.get());
+        runner.request_stop();
+        std::unique_lock lock(state->mutex);
+        require(state->changed.wait_for(lock, 2s, [&] { return state->closed; }), "external stop must close idle upstream");
+    }
+}
+
+void upstream_dialer_fails_closed_without_ca_or_wss() {
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    for (const auto url : {"ws://127.0.0.1/uni.ws", "wss://", "wss://host:0/uni.ws", "wss://host/path\r\nInjected: yes"}) {
+        auto dialer = make_mbedtls_upstream_dialer(url, "", logger);
+        require(!dialer("/uni.ws"), "invalid WSS URLs must fail closed without connecting");
+    }
+    const Fd listener(::socket(AF_INET, SOCK_STREAM, 0));
+    require(listener.get() >= 0, "CA guard listener must open");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    require(::bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+            ::listen(listener.get(), 8) == 0, "CA guard listener must bind");
+    socklen_t size = sizeof(address);
+    require(::getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &size) == 0,
+            "CA guard port must be available");
+    const auto url = "wss://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/uni.ws";
+    for (const auto ca : {"", "/nonexistent-dot-station-ca.pem"}) {
+        auto dialer = make_mbedtls_upstream_dialer(url, ca, logger);
+        require(!dialer("/uni.ws"), "missing CA must fail closed before connecting");
+        pollfd incoming{listener.get(), POLLIN, 0};
+        require(::poll(&incoming, 1, 0) == 0, "missing CA must fail before opening any upstream socket");
+    }
+}
+
+} // namespace
+
+int main() {
+    const std::vector<std::pair<const char*, std::function<void()>>> tests{
+        {"IntentRouter.MatchesExplicitDotTriggersAndStripsPrefix", matches_explicit_dot_triggers_and_strips_prefix},
+        {"IntentRouter.FastPathsHouseholdCommandsToAliceWithoutCallingClassifier", fast_paths_household_commands_to_alice_without_calling_classifier},
+        {"IntentRouter.DelegatesAmbiguousQueriesToClassifier", delegates_ambiguous_queries_to_classifier},
+        {"IntentRouter.FailsOpenToAliceOnClassifierErrorOrTimeout", fails_open_to_alice_on_classifier_error_or_timeout},
+        {"HttpRouteClassifier.ParsesValidJsonAndFailsOpenOnMalformedOrSlowServer", parses_valid_json_and_fails_open_on_malformed_or_slow_server},
+        {"HttpRouteClassifier.RejectsInvalidEndpointsAndBoundsHttpTimeouts", rejects_invalid_endpoints_and_bounds_http_timeouts},
+        {"UniproxyInspector.ExtractsFinalAsrUtteranceAndIgnoresPartial", extracts_final_asr_utterance_and_ignores_partial},
+        {"UniproxyProxy.RelaysTextAndBinaryFramesBidirectionallyOverLoopback", relays_text_and_binary_frames_bidirectionally_over_loopback},
+        {"UniproxyProxy.UpstreamDialerFailsClosedWithoutCaOrWss", upstream_dialer_fails_closed_without_ca_or_wss}
+    };
+    int failed = 0;
+    for (const auto& [name, test] : tests) {
+        try {
+            test();
+            std::cout << "PASS " << name << '\n';
+        } catch (const std::exception& error) {
+            ++failed;
+            std::cerr << "FAIL " << name << ": " << error.what() << '\n';
+        }
+    }
+    return failed == 0 ? 0 : 1;
+}

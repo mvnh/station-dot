@@ -5,6 +5,8 @@
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "hardware/ihardware.hpp"
+#include "router/http_route_classifier.hpp"
+#include "router/uniproxy_proxy.hpp"
 #include "voice/http_speech_client.hpp"
 
 #ifdef __linux__
@@ -17,12 +19,14 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -62,6 +66,24 @@ private:
     dot_station::hardware::LedState led_ = dot_station::hardware::LedState::Off;
 };
 #endif
+
+int run_proxy(const dot_station::core::Config& cfg, dot_station::core::Logger& logger) {
+    using namespace dot_station;
+    logger.set_level(cfg.log_level);
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
+    std::unique_ptr<router::HttpRouteClassifier> classifier;
+    if (!cfg.classifier_url.empty()) {
+        classifier = std::make_unique<router::HttpRouteClassifier>(cfg.classifier_url, logger);
+    }
+    router::IntentRouter intent_router(classifier.get());
+    auto dialer = router::make_mbedtls_upstream_dialer(cfg.uniproxy_upstream_url, cfg.ca_bundle_path, logger);
+    router::UniproxyProxy proxy(static_cast<std::uint16_t>(cfg.uniproxy_proxy_port), intent_router, logger,
+                                std::move(dialer));
+    if (!proxy.start()) return 1;
+    proxy.run(stop_requested);
+    return 0;
+}
 
 int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger) {
     using namespace dot_station;
@@ -172,6 +194,7 @@ int main(int argc, char* argv[]) {
     }
     if (argc == 3 && (std::string_view(argv[1]) == "--check-config" ||
                       std::string_view(argv[1]) == "--listen-slack" ||
+                      std::string_view(argv[1]) == "--uniproxy-proxy" ||
                       std::string_view(argv[1]) == "--run")) {
         const auto result = load_config_file(argv[2], [](std::string_view name) -> std::optional<std::string> {
             const std::string key(name);
@@ -186,6 +209,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         const auto& cfg = *result.config;
+        if (std::string_view(argv[1]) == "--uniproxy-proxy") return run_proxy(cfg, logger);
         if (std::string_view(argv[1]) == "--run") return run(cfg, logger);
         if (std::string_view(argv[1]) == "--listen-slack") {
             logger.set_level(cfg.log_level);
@@ -212,6 +236,7 @@ int main(int argc, char* argv[]) {
         logger.info("config", message.str());
         return 0;
     }
-    std::cerr << "Usage: dot-station --version | --check-config <path> | --listen-slack <path> | --run <path>\n";
+    std::cerr << "Usage: dot-station --version | --check-config <path> | --listen-slack <path> | --run <path>"
+                 " | --uniproxy-proxy <path>\n";
     return 2;
 }

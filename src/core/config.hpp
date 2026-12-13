@@ -19,6 +19,9 @@ struct Config {
     std::string state_dir = "/data/opt/dot-station/state";
     std::string ca_bundle_path;
     int double_tap_window_ms = 400;
+    int uniproxy_proxy_port = 18080;
+    std::string uniproxy_upstream_url = "wss://uniproxy.alice.yandex.net/uni.ws";
+    std::string classifier_url;
     LogLevel log_level = LogLevel::Info;
 };
 
