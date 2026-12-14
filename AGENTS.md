@@ -1,15 +1,19 @@
-# Dot Station
+# station-dot
 
-Companion voice runtime for a rooted Yandex Station Lite 2 (`Plum`: Amlogic A113X, 4× Cortex-A53,
-Linux 4.9.68 `aarch64` kernel, 32-bit `armhf` userspace, 489 MiB RAM, ~74 MiB free in `/data`).
+Companion voice runtime for rooted Linux-based Yandex Stations (Quasar `aarch64` kernel,
+typically 32-bit `armhf` userspace, constrained RAM/flash). Verified on Yandex Station Lite 2
+(`Plum`, Linux 4.9.68 `aarch64`, firmware `0.6.1.29`); the core runtime is portable across
+64-bit Linux Quasar stations, while the LED ring and hardware input adapter (`PlumAdapter`)
+currently targets `Plum` and degrades gracefully on other models.
 
-Dot Station runs **alongside** stock Alice (`maind --plum`), not as a full firmware replacement:
+`station-dot` runs **alongside** stock Alice (`maind`), not as a full firmware replacement:
 - **Alice** keeps household, smart-home, music/AirPlay, timer/alarm, and general Q&A tasks.
-- **ChatGPT Dot** (bridged via private Slack channel `#dot-station`) handles personal context,
-  agentic research, long-running tasks, and proactive notifications.
-- **`dot-station`** is a compact C++20 daemon (static `aarch64-linux-musl` binary, target ≤ 10 MiB
+- **ChatGPT Dot** (bridged via a private Slack channel, e.g. `#dot-station`) handles personal
+  context, agentic research, long-running tasks, and proactive notifications.
+- **`station-dot`** is a compact C++20 daemon (static `aarch64-linux-musl` binary, target ≤ 10 MiB
   on disk, ≤ 15 MiB RSS) owning the Slack bridge, dialog state machine, persistent notification
-  queue, voice pipeline, Plum hardware adapter, and (Phase 3) the Alice/Dot intent router.
+  queue, native Uniproxy TTS / voice pipeline, hardware adapter, and the local 3-class ML
+  Alice/Dot intent router.
 
 ## Stack
 
@@ -17,38 +21,40 @@ Dot Station runs **alongside** stock Alice (`maind --plum`), not as a full firmw
 - **Host build & tests:** macOS `clang++` (`build-host/`), CTest (unit tests with fakes and
   loopback sockets; no heavy mocking framework).
 - **Target cross-build:** static `aarch64-linux-musl` ELF via `zig c++` (`build-plum/`), running
-  directly on Plum's `aarch64` kernel without depending on Plum's 32-bit `glibc 2.30`.
-- **Phase 1 Speech Server:** local Python HTTP server on MacBook (`speech_server/`) exposing
-  `POST /v1/stt`, `POST /v1/tts`, `GET /health`. `dot-station` talks to it through an abstract
-  `SpeechClient` so cloud providers (OpenAI / Yandex SpeechKit) plug in via config later.
-- **Plum audio output:** `aplay -D default` → ALSA `soft_volume` → `dmix_spk` (coexists with
-  Alice and AirPlay).
-- **Plum microphone input:** VQE processed 16 kHz mono S16_LE stream (`maind` holds `hw:0,1`
-  exclusively).
+  directly on the station's `aarch64` kernel without depending on stock 32-bit `glibc`.
+- **Voice output:** native 48 kHz Yandex Uniproxy `TTS.Generate` (`ermil.gpu` for Dot,
+  `shitova.gpu` for Alice handoffs/prompts) played via `aplay -D default` → ALSA `dmix`
+  (coexists with Alice and AirPlay). Optional HTTP `SpeechClient` fallback remains configurable.
+- **Voice input:** loopback `UniproxyProxy` intercepts Alice's ASR results and triggers native
+  wake-wordless listening via `maind --cli` (`Start Conversation`) for follow-ups and alerts.
 
 ## Structure
 
-- `docs/ARCHITECTURE.md`: phased architecture, verified Slack/Plum facts, and API contracts.
+- `README.md`: public setup guide, model compatibility, architecture, and Dot prompt template.
 - `src/main.cpp`: config loading, dependency wiring, signal handling, graceful shutdown.
 - `src/core/`: config, masked `Secret`, structured logger, clock/timer abstractions, atomic file I/O.
   Imports nothing from feature modules.
 - `src/bridge/`: Slack Socket Mode (WSS + ACK + reconnect backoff/jitter), Web API
-  (`apps.connections.open`, `auth.test`, `chat.postMessage`, `conversations.history`,
-  `conversations.replies`), `ResponseAssembler` (delta handling for `message_changed`), `TextCleaner`
-  (Slack `<url|label>` → `label`, Markdown stripping).
+  (`apps.connections.open`, `auth.test`, `chat.postMessage`, `conversations.history`),
+  `ResponseAssembler` (delta handling for `message_changed`, `[wait]` / interim status detection),
+  `TextCleaner` (Slack `<url|label>` → `label`, Markdown stripping).
 - `src/conversation/`: `DialogFSM` (`Idle`, `Listening`, `Transcribing`, `WaitingForDot`,
-  `Speaking`, `FollowUpWindow`, `Error`), active `thread_ts` tracking for multi-message Dot replies.
-- `src/notification/`: persistent `Queue` under `/data/opt/dot-station/state/`, deduplication by
-  `(channel, ts)` and `event_id`, `last_seen_ts` cursor recovery.
-- `src/voice/`: VAD, `SpeechClient` interface + HTTP implementation, audio playback queue.
-- `src/hardware/`: `IHardware` boundary interface; `PlumAdapter` (Linux-only: `/dev/input/event1`
-  `aw9610x` double-tap, `/dev/input/event0` `gpio-keys` mute switch, `/sys/class/leds/plum:*`,
-  `aplay -D default`, VQE capture); `FakeHardware` for host tests.
-- `src/router/`: (Phase 3) `IntentRouter` (deterministic rules + classifier, fail-open to Alice)
-  and local Uniproxy proxy.
+  `Speaking`, `FollowUpWindow`, `Error`), active `thread_ts` tracking, `awaiting_dot` state.
+- `src/notification/`: persistent `Queue` under `/data/opt/station-dot/state/`, atomic writes,
+  deduplication by `(channel, ts)` and `event_id`, `last_seen_ts` cursor recovery.
+- `src/voice/`: `SpeechClient` interface + optional HTTP fallback implementation.
+- `src/hardware/`: `IHardware` boundary interface; `PlumAdapter` (Linux-only: `Plum` LED ring
+  `/sys/class/leds/plum:*` with `led_ring_fb` trigger handoff, `/dev/input/event1` `aw9610x`
+  double-tap, `/dev/input/event0` `gpio-keys` mute switch, `aplay -D default`, `maind --cli`
+  listening trigger); `FakeHardware` for host tests.
+- `src/router/`: `IntentRouter`, local 3-class hashed ML classifier (`HashedMlClassifier`,
+  16 384 buckets, 128 KiB `float32` weights, fail-open to Alice), optional `HttpRouteClassifier`,
+  and loopback `UniproxyProxy`.
+- `tools/router_train/`: zero-dependency Python 3 training pipeline (`train_router.py`,
+  `requests.csv`, unit tests) exporting weights and Python↔C++ parity fixtures.
 - `tests/`: host unit tests mirroring `src/` modules.
-- `speech_server/`: local Mac STT/TTS HTTP server (Phase 1).
-- `scripts/`: operational helpers (`slack_probe.py`, `deploy_tmp.sh`).
+- `scripts/`: operational and packaging helpers (`package_station.sh`, `install.sh`,
+  `uninstall.sh`, `service.sh`, `uniproxy_hook.sh`, `slack_probe.py`).
 - `cmake/`: cross-compilation toolchain (`aarch64-linux-musl.cmake`).
 
 ## Commands

@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 
-DOT_STATION_DIR=${DOT_STATION_DIR:-/data/opt/dot-station}
-DOT_STATION_INIT_DIR=${DOT_STATION_INIT_DIR:-/etc/init.d}
-DOT_STATION_PID_FILE=${DOT_STATION_PID_FILE:-/tmp/dot-station.pid}
-DOT_STATION_LOG_FILE=${DOT_STATION_LOG_FILE:-/tmp/dot-station.log}
+STATION_DOT_DIR=${STATION_DOT_DIR:-/data/opt/station-dot}
+STATION_DOT_INIT_DIR=${STATION_DOT_INIT_DIR:-/etc/init.d}
+STATION_DOT_PID_FILE=${STATION_DOT_PID_FILE:-/tmp/station-dot.pid}
+STATION_DOT_LOG_FILE=${STATION_DOT_LOG_FILE:-/tmp/station-dot.log}
 QUASAR_BACKUP=${QUASAR_BACKUP:-/data/opt/backup/quasar.cfg.orig}
-export DOT_STATION_DIR DOT_STATION_INIT_DIR DOT_STATION_PID_FILE DOT_STATION_LOG_FILE
+export STATION_DOT_DIR STATION_DOT_INIT_DIR STATION_DOT_PID_FILE STATION_DOT_LOG_FILE
 
 case "${1:-}" in
     '') keep_config=0 ;;
@@ -16,33 +16,33 @@ esac
 
 uninstall() {
     # Reject a filesystem root before recursive removal, including paths such as /tmp/.. .
-    if [ -d "$DOT_STATION_DIR" ]; then
-        resolved_dir=$(CDPATH= cd "$DOT_STATION_DIR" && pwd -P)
+    if [ -d "$STATION_DOT_DIR" ]; then
+        resolved_dir=$(CDPATH= cd "$STATION_DOT_DIR" && pwd -P)
         if [ "$resolved_dir" = / ]; then
             printf 'Refusing to uninstall from the filesystem root\n' >&2
             return 1
         fi
     fi
-    if [ -f "$DOT_STATION_DIR/scripts/service.sh" ]; then
-        sh "$DOT_STATION_DIR/scripts/service.sh" stop || :
+    if [ -f "$STATION_DOT_DIR/scripts/service.sh" ]; then
+        sh "$STATION_DOT_DIR/scripts/service.sh" stop || :
     fi
-    if [ -f "$DOT_STATION_DIR/scripts/uniproxy_hook.sh" ]; then
-        sh "$DOT_STATION_DIR/scripts/uniproxy_hook.sh" disable
+    if [ -f "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" ]; then
+        sh "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" disable
     elif [ -f "$QUASAR_BACKUP" ]; then
         # A package-side copy also restores backups from a partial installation.
         sh "$(dirname "$0")/uniproxy_hook.sh" disable
     fi
-    rm -f "$DOT_STATION_INIT_DIR/S99dot-station"
-    if [ "$keep_config" = 1 ] && [ -d "$DOT_STATION_DIR" ]; then
-        for entry in "$DOT_STATION_DIR"/* "$DOT_STATION_DIR"/.[!.]* "$DOT_STATION_DIR"/..?*; do
+    rm -f "$STATION_DOT_INIT_DIR/S99station-dot"
+    if [ "$keep_config" = 1 ] && [ -d "$STATION_DOT_DIR" ]; then
+        for entry in "$STATION_DOT_DIR"/* "$STATION_DOT_DIR"/.[!.]* "$STATION_DOT_DIR"/..?*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
             case "${entry##*/}" in config.toml|state) continue ;; esac
             rm -rf "$entry"
         done
-        printf 'Removed Dot Station; preserved config.toml and state/ in %s\n' "$DOT_STATION_DIR"
+        printf 'Removed station-dot; preserved config.toml and state/ in %s\n' "$STATION_DOT_DIR"
     else
-        rm -rf "$DOT_STATION_DIR"
-        printf 'Removed Dot Station\n'
+        rm -rf "$STATION_DOT_DIR"
+        printf 'Removed station-dot\n'
     fi
 }
 

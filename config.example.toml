@@ -19,8 +19,8 @@ uniproxy_upstream_url = "wss://uniproxy.alice.yandex.net/uni.ws"
 classifier_url = ""
 
 [runtime]
-state_dir = "/data/opt/dot-station/state"
+state_dir = "/data/opt/station-dot/state"
 log_level = "info"
 # Optional; SSL_CERT_FILE overrides this. Defaults to /etc/ssl/cert.pem on macOS
-# and /system/vendor/quasar/ca-certificates.crt on Plum.
+# and /system/vendor/quasar/ca-certificates.crt on Yandex Stations.
 # ca_bundle_path = "/etc/ssl/cert.pem"

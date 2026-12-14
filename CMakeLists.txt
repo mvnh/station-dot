@@ -73,8 +73,8 @@ add_library(dot_station_notification STATIC src/notification/queue.cpp)
 target_link_libraries(dot_station_notification PUBLIC dot_station_core PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(dot_station_notification PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(dot-station src/main.cpp)
-target_link_libraries(dot-station PRIVATE dot_station_conversation dot_station_voice dot_station_router dot_station_notification)
+add_executable(station-dot src/main.cpp)
+target_link_libraries(station-dot PRIVATE dot_station_conversation dot_station_voice dot_station_router dot_station_notification)
 
 if(DOT_STATION_BUILD_TESTS)
     enable_testing()

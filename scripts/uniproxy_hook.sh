@@ -3,7 +3,7 @@ set -eu
 
 QUASAR_CFG=${QUASAR_CFG:-/system/vendor/quasar/quasar.cfg}
 QUASAR_BACKUP=${QUASAR_BACKUP:-/data/opt/backup/quasar.cfg.orig}
-QUASAR_OVERLAY=${QUASAR_OVERLAY:-/tmp/dot-station-quasar.cfg}
+QUASAR_OVERLAY=${QUASAR_OVERLAY:-/tmp/station-dot-quasar.cfg}
 UNIPROXY_PORT=${UNIPROXY_PORT:-18080}
 UNIPROXY_RESTART_MAIND=${UNIPROXY_RESTART_MAIND:-1}
 UNIPROXY_USE_BIND_MOUNT=${UNIPROXY_USE_BIND_MOUNT:-1}

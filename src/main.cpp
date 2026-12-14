@@ -100,7 +100,7 @@ private:
 };
 
 std::string read_notification_chime() {
-    for (const auto* path : {"assets/notification.wav", "/data/opt/dot-station/assets/notification.wav"}) {
+    for (const auto* path : {"assets/notification.wav", "/data/opt/station-dot/assets/notification.wav"}) {
         std::ifstream input(path, std::ios::binary);
         if (!input) continue;
         std::string bytes(std::istreambuf_iterator<char>{input}, {});
@@ -590,7 +590,7 @@ int main(int argc, char* argv[]) {
     using namespace dot_station::core;
 
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
-        std::cout << "dot-station 0.1.0\n";
+        std::cout << "station-dot 0.1.0\n";
         return 0;
     }
     if (argc == 3 && (std::string_view(argv[1]) == "--check-config" ||
@@ -637,7 +637,7 @@ int main(int argc, char* argv[]) {
         logger.info("config", message.str());
         return 0;
     }
-    std::cerr << "Usage: dot-station --version | --check-config <path> | --listen-slack <path> | --run <path>"
+    std::cerr << "Usage: station-dot --version | --check-config <path> | --listen-slack <path> | --run <path>"
                  " | --uniproxy-proxy <path>\n";
     return 2;
 }
