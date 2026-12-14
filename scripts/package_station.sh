@@ -3,7 +3,7 @@ set -eu
 
 ROOT_DIR=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT_DIR"
-.agent-tasks/_verify.sh cross
+bash scripts/verify.sh cross
 
 staging=$(mktemp -d "${TMPDIR:-/tmp}/station-dot-package.XXXXXX")
 trap 'rm -rf "$staging"' 0

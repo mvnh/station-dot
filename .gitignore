@@ -38,6 +38,7 @@ __pycache__/
 CLAUDE.local.md
 .agent-logs/
 .agent-tasks/
+.agents/
 
 # Local architecture notes containing personal workspace IDs (not versioned)
 docs/ARCHITECTURE.md

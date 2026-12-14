@@ -243,8 +243,8 @@ Zig. LLVM's `llvm-strip` is optional; the packager can also use `zig objcopy`.
 ### Host checks and station cross-build
 
 ```sh
-.agent-tasks/_verify.sh
-.agent-tasks/_verify.sh cross
+./scripts/verify.sh
+./scripts/verify.sh cross
 ```
 
 Host builds produce `build-host/station-dot`; cross-builds produce
@@ -286,7 +286,7 @@ requests, edit `tools/router_train/requests.csv` and run:
 
 ```sh
 python3 tools/router_train/train_router.py
-.agent-tasks/_verify.sh
+./scripts/verify.sh
 bash scripts/package_station.sh
 ```
 
