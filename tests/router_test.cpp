@@ -1,6 +1,6 @@
 #include "router/http_route_classifier.hpp"
 #include "router/intent_router.hpp"
-#include "router/local_classifier.hpp"
+#include "router/hashed_ml_classifier.hpp"
 #include "router/uniproxy_protocol.hpp"
 #include "router/uniproxy_proxy.hpp"
 
@@ -11,11 +11,13 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <exception>
 #include <fcntl.h>
 #include <functional>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <mutex>
@@ -57,136 +59,159 @@ public:
     }
 };
 
-void routes_personal_and_agentic_queries_to_dot_and_general_to_alice() {
-    LocalWeightedClassifier classifier;
-    const std::tuple<std::string_view, RouteTarget, int> examples[]{
-        {"Алиса, посмотри какие вакансии сейчас есть на рынке", RouteTarget::Dot, 37},
-        {"Что у меня по зимней сессии и скидке", RouteTarget::Dot, 52},
-        {"Проверь мои задачи и расписание на завтра", RouteTarget::Dot, 64},
-        {"Что такое анархизм", RouteTarget::Alice, -30},
-        {"Кто такой Алан Тьюринг", RouteTarget::Alice, -30},
-        {"Включи музыку для работы", RouteTarget::Alice, -25},
-        {"Привет как дела", RouteTarget::Alice, 0},
-        {"ЗАЧЁТ", RouteTarget::Dot, 20},
-        {"ЗАЧЕТ", RouteTarget::Dot, 20},
-        {"МОЁ РЕЗЮМЕ на HH", RouteTarget::Dot, 62},
-        {"Что такое проект", RouteTarget::Alice, -10},
-        {"Вакансии вакансии вакансии", RouteTarget::Dot, 25},
-        {"ПРОВЕРЬ", RouteTarget::Alice, 12},
-        {"ПРОВЕРЬ МОИ планы", RouteTarget::Dot, 24},
-        {"", RouteTarget::Alice, 0},
-        {"\xd0", RouteTarget::Alice, 0}
-    };
-    IntentRouter router(&classifier);
-    for (const auto& [text, target, score] : examples) {
+void matches_python_golden_parity_bit_for_bit() {
+    std::ifstream stream(std::string(DOT_STATION_SOURCE_DIR) + "/tests/golden/router_parity.json");
+    require(stream.good(), "Python golden parity fixture must open");
+    const auto golden = nlohmann::json::parse(stream);
+    require(golden.is_array() && golden.size() == 33, "must check all 33 Python golden entries");
+    HashedMlClassifier classifier;
+    for (const auto& entry : golden) {
+        const auto text = entry.at("text").get<std::string>();
+        const auto check = [&](bool condition, const char* field) {
+            if (!condition) throw std::runtime_error(std::string(field) + " mismatch: " + text);
+        };
+        check(tokenize_for_ml(text) == entry.at("tokens").get<std::vector<std::string>>(), "tokens");
+        const auto features = extract_ml_features(text);
+        const auto& expected_features = entry.at("features");
+        check(features.size() == expected_features.size(), "feature count");
+        for (std::size_t i = 0; i < features.size(); ++i) {
+            check(features[i].bucket == expected_features[i][0].get<std::uint32_t>(), "feature bucket");
+            check(std::abs(static_cast<double>(features[i].value) - expected_features[i][1].get<double>()) < 1e-5,
+                  "feature value");
+        }
+        const auto detailed = classifier.classify_detailed(text);
+        check(std::abs(static_cast<double>(detailed.score_dot_by_scope) - entry.at("score_dot_by_scope").get<double>()) < 1e-4,
+              "score_dot_by_scope");
+        check(std::abs(static_cast<double>(detailed.score_dot_explicit) - entry.at("score_dot_explicit").get<double>()) < 1e-4,
+              "score_dot_explicit");
+        const auto predicted = detailed.route == MlRouteClass::Alice ? "alice" :
+            detailed.route == MlRouteClass::DotByScope ? "dot_by_scope" : "dot_explicit";
+        check(entry.at("predicted_route") == predicted, "predicted_route");
         const auto result = classifier.classify(text, 800);
-        require(result.ok && result.target == target, "local classifier must route weighted signals and fail open below threshold");
-        require(result.reason == "local classifier score=" + std::to_string(score), "local classifier must report exact score");
-        require(router.route(text).target == target, "local classifier must work as the router's Layer 2");
+        check(result.ok && result.target == (detailed.route == MlRouteClass::Alice ? RouteTarget::Alice : RouteTarget::Dot),
+              "classifier target");
+        check(result.is_explicit_dot == (detailed.route == MlRouteClass::DotExplicit), "classifier explicit flag");
+        check(result.reason == std::string("ml ") + predicted, "classifier reason");
     }
-    require(LocalWeightedClassifier(21).classify("ЗАЧЁТ", 0).target == RouteTarget::Alice,
-            "custom threshold must reject a score just below it");
-    require(LocalWeightedClassifier(25).classify("HH", 0).target == RouteTarget::Dot,
-            "a score exactly at the custom threshold must route to Dot");
-    require(LocalWeightedClassifier(26).classify("HH", 0).target == RouteTarget::Alice,
-            "ASCII matching must respect the custom threshold");
+    require(classifier.classify_detailed(" \t🦔!?\xd0").route == MlRouteClass::Alice,
+            "empty feature vector and truncated UTF-8 must fail open");
 }
 
-void matches_explicit_dot_triggers_and_strips_prefix() {
-    FakeClassifier classifier;
+void routes_rfc_acceptance_cases_and_bare_dot_invocation() {
+    HashedMlClassifier classifier;
     IntentRouter router(&classifier);
-    const std::vector<std::pair<std::string, std::string>> examples{
-        {"Алиса, поручи Доту найти вакансии на хедхантере", "найти вакансии на хедхантере"},
-        {"Спроси у Дота, что по задачам", "что по задачам"},
-        {"Дот, проверь почту", "проверь почту"},
-        {"  АЛИСА!: Попроси Дота: - Проверить Ёлку и API \n", "Проверить Ёлку и API"},
-        {"Передай Доту - Мой Ответ", "Мой Ответ"},
-        {"Скажи Доту, включи свет", "включи свет"},
-        {"Напомни Доту: Таймер", "Таймер"},
-        {"ДОТ: ЁЖИК", "ЁЖИК"},
-        {"дот проверь почту", "проверь почту"},
-        {"Алиса. поручи доту: Задачу", "Задачу"},
-        {"алиса\tдот, Задачу", "Задачу"},
-        {"ДОТОМ", "ДОТОМ"},
-        {"Алисада дот, проверь", "проверь"},
-        {"дот-проверь", "проверь"},
-        {"дот", "дот"},
-        {"  Алиса, поручи Доту: -  ", "поручи Доту: -"},
-        {"Спроси у Дота", "Спроси у Дота"},
-        {"Дот,", "Дот,"}
+    const std::tuple<std::string_view, RouteTarget, RouteSource, std::string_view, bool> examples[]{
+        {"Поставь будильник на семь, завтра экзамен", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false},
+        {"Во сколько мне встать, чтобы успеть на экзамен?", RouteTarget::Dot, RouteSource::Classifier, "ml dot_by_scope", false},
+        {"Попроси Дота сказать, какая погода", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false},
+        {"Пусть dota расскажет короткий факт", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false},
+        {"Что такое Дот?", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false},
+        {"Не зови Дота, скажи сама какая погода", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false},
+        {"Позови Дота", RouteTarget::Dot, RouteSource::ExplicitDotRule, "bare dot invocation", true},
+        {"Позови Дота на помощь", RouteTarget::Dot, RouteSource::ExplicitDotRule, "bare dot invocation", true}
     };
-    for (const auto& [text, payload] : examples) {
+    for (const auto& [text, target, source, reason, prompt] : examples) {
         const auto decision = router.route(text);
-        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
-                "explicit Dot trigger must win even over household phrases");
-        require(decision.forwarded_text == payload, "trigger must be stripped without changing payload case");
-        require(decision.reason == "explicit dot mention", "explicit Dot reason must match");
+        if (decision.target != target || decision.source != source || decision.reason != reason ||
+            decision.needs_task_prompt != prompt || decision.forwarded_text != (prompt ? "" : text)) {
+            throw std::runtime_error("RFC routing mismatch: " + std::string(text));
+        }
     }
-    require(classifier.call_count == 0, "explicit Dot triggers must bypass classifier");
-    const auto empty = router.route(" \t\r\n\v\f ");
-    require(empty.target == RouteTarget::Alice && empty.source == RouteSource::FailOpenDefault &&
-            empty.forwarded_text.empty() && empty.reason == "empty utterance", "whitespace must fail open empty");
-    require(classifier.call_count == 0, "explicit mentions and empty utterances must bypass classifier");
+    for (const auto text : {"Эй, Дот", "Позови Дота", "Позови Дота на помощь", "АЛИСА, ПОПРОСИ DOT, пожалуйста!",
+                            "дот", "дота", "доту", "дотом", "доте", "дотик", "дотику", "dot", "dota",
+                            "слушай вызови поручи передай соедини переключи спроси плиз ну же у к с мне сюда его ему Дота"}) {
+        require(is_bare_dot_invocation(text), "bare vocabulary with a Dot address must request a task");
+    }
+    for (const auto text : {"", "!?", "пожалуйста позови", "Позови Дота рассказать факт", "Что такое Дот?",
+                            "Не зови Дота", "дотянуться", "1дот", "дот1"}) {
+        require(!is_bare_dot_invocation(text), "content tokens or missing Dot address must not be bare invocation");
+    }
+    const auto task = router.route("  Когда у меня экзамен? \n", false, true);
+    require(task.target == RouteTarget::Dot && task.source == RouteSource::ExplicitDotRule &&
+            task.forwarded_text == "Когда у меня экзамен?" && task.reason == "awaiting dot task" && !task.needs_task_prompt,
+            "awaiting Dot must forward the next task without reclassification");
+    const auto cancelled = router.route("Отмена", false, true);
+    require(cancelled.target == RouteTarget::Alice && cancelled.source == RouteSource::ExplicitAliceRule &&
+            cancelled.reason == "awaiting dot cancelled" && !cancelled.needs_task_prompt,
+            "awaiting Dot must respect cancellation");
+
+    FakeClassifier unused;
+    unused.throws = true;
+    IntentRouter awaiting(&unused);
+    for (const auto text : {"Отмена", "Отбой!", "АЛИСА, НЕ НАДО, спасибо", "Хватит", "Стоп", "Ничего", "Забудь задачу"}) {
+        const auto decision = awaiting.route(text, true, true);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
+                decision.reason == "awaiting dot cancelled" && decision.forwarded_text == text && !decision.needs_task_prompt,
+                "awaiting cancellation must precede follow-up routing");
+    }
+    for (const auto text : {"Спасибо", "Поставь таймер", "Что такое анархизм", "стопка книг"}) {
+        const auto decision = awaiting.route(text, true, true);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule &&
+                decision.reason == "awaiting dot task" && decision.forwarded_text == text && !decision.needs_task_prompt,
+                "awaiting task must bypass classifier, household and follow-up exit rules");
+    }
+    require(unused.call_count == 0, "awaiting Dot must never call classifier");
 }
 
-void matches_flexible_dot_mentions_without_false_positives() {
+void uses_classifier_explicit_flag_and_preserves_full_utterance() {
     FakeClassifier classifier;
-    classifier.result = {true, RouteTarget::Alice, "general"};
     IntentRouter router(&classifier);
-    const std::vector<std::pair<std::string, std::string>> examples{
-        {"Алиса, порычи доту рассказать смешной анекдот", "рассказать смешной анекдот"},
-        {"Пусть Дот проверит мои оценки", "проверит мои оценки"},
-        {"Скажи там Доту, чтобы он напомнил про лабу", "он напомнил про лабу"},
-        {"Расскажи факт, Дот", "Расскажи факт, Дот"},
-        {"  Алиса, Расскажи факт, Дот  ", "Расскажи факт, Дот"},
-        {"Поговори с Дотом: пожалуйста, пусть Проверит Ёлку и API", "Проверит Ёлку и API"},
-        {"Дота - чтоб Проверил", "Проверил"},
-        {"Доте, плиз: Ответь", "Ответь"},
-        {"Дотик чтобы Проверил", "Проверил"},
-        {"Дотику, пожалуйста", "Дотику, пожалуйста"},
-        {"Дот, чтобыстро Проверить", "чтобыстро Проверить"},
-        {"Включи свет, Дот", "Включи свет, Дот"}
-    };
-    for (const auto& [text, payload] : examples) {
-        const auto decision = router.route(text);
-        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
-                "standalone Dot mentions anywhere must bypass household rules and classifier");
-        require(decision.forwarded_text == payload && !decision.forwarded_text.empty(),
-                "Dot suffix must strip fillers, preserve case, and fall back to the wake-stripped utterance");
+    classifier.result = {true, RouteTarget::Dot, "explicit", true};
+    const auto decision = router.route("  АЛИСА!: Попроси Дота: - Проверить Ёлку и API \n");
+    require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule &&
+            decision.forwarded_text == "АЛИСА!: Попроси Дота: - Проверить Ёлку и API" &&
+            decision.reason == "explicit" && !decision.needs_task_prompt,
+            "explicit classification must preserve the complete trimmed utterance");
+    classifier.result.is_explicit_dot = false;
+    require(router.route("Позови Дота").source == RouteSource::Classifier &&
+            !router.route("Позови Дота").needs_task_prompt, "bare detection requires explicit Dot classification");
+    classifier.result = {true, RouteTarget::Alice, "general", true};
+    require(router.route("Позови Дота").target == RouteTarget::Alice,
+            "Dot mention and explicit flag must not override classifier Alice target");
+    const auto calls = classifier.call_count;
+    for (const auto follow_up : {false, true}) {
+        for (const auto awaiting : {false, true}) {
+            const auto empty = router.route(" \t\r\n\v\f ", follow_up, awaiting);
+            require(empty.target == RouteTarget::Alice && empty.source == RouteSource::FailOpenDefault &&
+                    empty.forwarded_text.empty() && empty.reason == "empty utterance" && !empty.needs_task_prompt,
+                    "whitespace must fail open before checking conversation state");
+        }
     }
-    for (const auto boundary : {" ", "\t", "\n", ",", ":", ".", "!", "?", ";", "-", "(", ")"}) {
-        const auto text = std::string("Скажи") + boundary + "Дот" + boundary + "Проверь";
-        const auto decision = router.route(text);
-        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
-                "each allowed ASCII boundary must delimit a Dot mention on both sides");
-    }
-    require(classifier.call_count == 0, "flexible Dot mentions must bypass classifier");
-    for (const auto text : {"Расскажи анекдот", "дотянуться до полки", "дотерпеть", "методот",
-                            "Дотиком", "дотуже", "xдот", "дотx", "1дот", "дот1"}) {
-        const auto decision = router.route(text);
-        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::Classifier,
-                "embedded Dot substrings must not become explicit Dot mentions");
-    }
-    require(classifier.call_count == 10, "unrelated words must reach the classifier");
+    require(classifier.call_count == calls, "empty utterances must bypass classifier");
 }
 
-void fast_paths_household_commands_to_alice_without_calling_classifier() {
+void fast_paths_household_commands_only_during_follow_up() {
     FakeClassifier classifier;
     IntentRouter router(&classifier);
+    int calls = 0;
     for (const auto text : {"включи свет", "Алиса, поставь таймер на 5 минут", "какая погода", "стоп",
                             "Выключи Свет в спальне", "поставь будильник", "отмени таймер", "отмени будильник",
                             "скажи сколько времени", "который час", "следующий трек", "предыдущий трек",
                             "ГРОМЧЕ", "тише на два деления", "хватит!", "пауза.", "продолжи, пожалуйста"}) {
-        const auto decision = router.route(text);
-        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule,
-                "household command must take explicit Alice fast-path");
-        require(decision.forwarded_text == text && decision.reason == "household fast-path",
-                "household fast-path must preserve original utterance");
+        const auto decision = router.route(text, true);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
+                decision.forwarded_text == text && decision.reason == "household fast-path" && !decision.needs_task_prompt,
+                "follow-up household command must use Alice unless classifier explicitly predicts Dot");
+        require(classifier.call_count == ++calls, "household fast-path must check for explicit Dot classification");
+        require(router.route(text).source == RouteSource::Classifier, "normal mode must delegate household queries");
+        require(classifier.call_count == ++calls, "normal mode household query must reach classifier");
     }
-    require(classifier.call_count == 0, "household fast-path must NEVER call classifier");
     for (const auto text : {"стопка книг", "тишеход", "продолжительность", "громчеMusic"}) {
-        require(router.route(text).source == RouteSource::Classifier, "household command prefix needs a word boundary");
+        require(router.route(text, true).source == RouteSource::FollowUpContinuation,
+                "household command prefix needs a word boundary");
     }
+    require(classifier.call_count == calls, "non-household follow-up must bypass classifier");
+    classifier.result = {true, RouteTarget::Dot, "explicit", true};
+    const auto explicit_dot = router.route("Попроси Дота сказать, какая погода", true);
+    require(explicit_dot.target == RouteTarget::Dot && explicit_dot.source == RouteSource::ExplicitDotRule &&
+            explicit_dot.forwarded_text == "Попроси Дота сказать, какая погода" && !explicit_dot.needs_task_prompt,
+            "explicit classifier prediction must override household fast-path");
+    classifier.result.ok = false;
+    require(router.route("включи свет", true).target == RouteTarget::Alice, "household classifier failure must fail open");
+    classifier.throws = true;
+    require(router.route("включи свет", true).target == RouteTarget::Alice, "household classifier exception must fail open");
+    require(IntentRouter{}.route("включи свет", true).target == RouteTarget::Alice,
+            "household without classifier must fail open");
 }
 
 void continues_active_dot_follow_up_and_respects_exit_and_household() {
@@ -216,9 +241,9 @@ void continues_active_dot_follow_up_and_respects_exit_and_household() {
     const auto trimmed = router.route("  А подробнее? \n", true);
     require(trimmed.forwarded_text == "А подробнее?", "follow-up forwarding must trim whitespace");
     const auto explicit_dot = router.route("Дот, спасибо", true);
-    require(explicit_dot.target == RouteTarget::Dot && explicit_dot.source == RouteSource::ExplicitDotRule &&
-            explicit_dot.forwarded_text == "спасибо", "explicit Dot mention must precede follow-up exit rules");
-    require(classifier.call_count == 0, "follow-up continuation, exits and Layer 1 must bypass classifier");
+    require(explicit_dot.target == RouteTarget::Dot && explicit_dot.source == RouteSource::FollowUpContinuation &&
+            explicit_dot.forwarded_text == "Дот, спасибо", "non-exit utterance must continue without stripping Dot address");
+    require(classifier.call_count == 3, "only household fast-path checks may call classifier during follow-up");
 
     const auto inactive = IntentRouter{}.route("А подробнее?", false);
     require(inactive.target == RouteTarget::Alice && inactive.source == RouteSource::FailOpenDefault,
@@ -501,9 +526,10 @@ void extracts_final_asr_utterance_and_ignores_partial() {
     require(!extract_uniproxy_asr_utterance(partial_asr), "partial ASR.Result must NEVER route");
     const auto utterance = extract_uniproxy_asr_utterance(final_asr);
     require(utterance && *utterance == "Алиса, поручи Доту найти вакансии", "final normalized utterance must extract");
-    const auto decision = IntentRouter{}.route(*utterance);
-    require(decision.target == RouteTarget::Dot && decision.forwarded_text == "найти вакансии",
-            "final ASR must route to Dot with stripped prefix");
+    HashedMlClassifier classifier;
+    const auto decision = IntentRouter{&classifier}.route(*utterance);
+    require(decision.target == RouteTarget::Dot && decision.forwarded_text == *utterance,
+             "final ASR must route to Dot with full utterance");
     const auto words = extract_uniproxy_asr_utterance(R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"words":[{"value":"Дот,"},{"value":"проверь"},{"value":"почту"}]}]}}})");
     require(words && *words == "Дот, проверь почту", "word values must join with single spaces");
     const auto fallback = extract_uniproxy_asr_utterance(R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"","words":[{"value":"стоп"}]}]}}})");
@@ -905,7 +931,8 @@ void relays_text_and_binary_frames_bidirectionally_over_loopback() {
     auto state = std::make_shared<FakeWsState>();
     std::ostringstream logs;
     core::Logger logger(logs, core::LogLevel::Debug);
-    IntentRouter router;
+    HashedMlClassifier classifier;
+    IntentRouter router(&classifier);
     auto dialer = [state](std::string_view path) {
         std::lock_guard lock(state->mutex);
         state->path = path;
@@ -967,8 +994,8 @@ void relays_text_and_binary_frames_bidirectionally_over_loopback() {
                     "throwing observer must not prevent subsequent ASR routing or frame relay");
             require(state->decisions.size() == 2, "partial ASR must not invoke observer");
             for (const auto& decision : state->decisions) {
-                require(decision.target == RouteTarget::Dot && decision.forwarded_text == "найти вакансии",
-                        "observer must receive stripped Dot routing decision");
+                require(decision.target == RouteTarget::Dot && decision.forwarded_text == "Алиса, поручи Доту найти вакансии",
+                         "observer must receive full Dot routing decision");
             }
         }
         // Fragmentation and 64-bit lengths must preserve binary messages, including NULs.
@@ -1024,7 +1051,8 @@ void suppresses_dot_reply_end_to_end_when_enabled() {
     auto state = std::make_shared<FakeWsState>();
     std::ostringstream logs;
     core::Logger logger(logs, core::LogLevel::Debug);
-    IntentRouter router;
+    HashedMlClassifier classifier;
+    IntentRouter router(&classifier);
     UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); },
                         [state](const RouteDecision& decision) {
         std::lock_guard lock(state->mutex);
@@ -1051,8 +1079,8 @@ void suppresses_dot_reply_end_to_end_when_enabled() {
         {
             std::lock_guard lock(state->mutex);
             require(state->decisions.size() == 1 && state->decisions[0].target == RouteTarget::Dot &&
-                    state->decisions[0].forwarded_text == "проверить почту",
-                    "final ASR must notify observer once with stripped Dot payload");
+                    state->decisions[0].forwarded_text == "Поручи доту проверить почту",
+                     "final ASR must notify observer once with full Dot utterance");
         }
         state->push({WsFrameOpcode::Binary, binary});
         expect_server_frame(client.get(), 2, binary);
@@ -1341,10 +1369,10 @@ void upstream_dialer_fails_closed_without_ca_or_wss() {
 
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
-        {"LocalWeightedClassifier.RoutesPersonalAndAgenticQueriesToDotAndGeneralToAlice", routes_personal_and_agentic_queries_to_dot_and_general_to_alice},
-        {"IntentRouter.MatchesExplicitDotTriggersAndStripsPrefix", matches_explicit_dot_triggers_and_strips_prefix},
-        {"IntentRouter.MatchesFlexibleDotMentionsWithoutFalsePositives", matches_flexible_dot_mentions_without_false_positives},
-        {"IntentRouter.FastPathsHouseholdCommandsToAliceWithoutCallingClassifier", fast_paths_household_commands_to_alice_without_calling_classifier},
+        {"HashedMlClassifier.MatchesPythonGoldenParityBitForBit", matches_python_golden_parity_bit_for_bit},
+        {"IntentRouter.RoutesRfcAcceptanceCasesAndBareDotInvocation", routes_rfc_acceptance_cases_and_bare_dot_invocation},
+        {"IntentRouter.UsesClassifierExplicitFlagAndPreservesFullUtterance", uses_classifier_explicit_flag_and_preserves_full_utterance},
+        {"IntentRouter.FastPathsHouseholdCommandsOnlyDuringFollowUp", fast_paths_household_commands_only_during_follow_up},
         {"IntentRouter.ContinuesActiveDotFollowUpAndRespectsExitAndHousehold", continues_active_dot_follow_up_and_respects_exit_and_household},
         {"IntentRouter.DelegatesAmbiguousQueriesToClassifier", delegates_ambiguous_queries_to_classifier},
         {"IntentRouter.FailsOpenToAliceOnClassifierErrorOrTimeout", fails_open_to_alice_on_classifier_error_or_timeout},

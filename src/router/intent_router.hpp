@@ -20,12 +20,14 @@ struct RouteDecision {
     RouteSource source = RouteSource::FailOpenDefault;
     std::string forwarded_text;
     std::string reason;
+    bool needs_task_prompt = false;
 };
 
 struct ClassifierResult {
     bool ok = false;
     RouteTarget target = RouteTarget::Alice;
     std::string reason;
+    bool is_explicit_dot = false;
 };
 
 class IRouteClassifier {
@@ -37,7 +39,8 @@ public:
 class IntentRouter {
 public:
     explicit IntentRouter(IRouteClassifier* classifier = nullptr, int classifier_timeout_ms = 800);
-    RouteDecision route(std::string_view utterance, bool in_follow_up = false) const;
+    RouteDecision route(std::string_view utterance, bool in_follow_up = false,
+                        bool awaiting_dot = false) const;
 
 private:
     IRouteClassifier* classifier_;

@@ -12,7 +12,17 @@ speaker mixer without resampling. If Uniproxy rejects the voice with a `System.*
 error, Dot retries once with `shitova.gpu`. No external speech server is required.
 An optional `[speech].server_url` enables HTTP TTS fallback.
 
-After each successful Dot reply finishes playing and no more reply segments are
+The local hashed ML intent router classifies requests as `alice`, `dot_by_scope`,
+or `dot_explicit`, with 16 384 hash buckets and 128 KiB of `float32` weights.
+Train the weights with `python3 tools/router_train/train_router.py`. Router errors
+and timeouts fail open to Alice.
+
+Say «Позови Дота» without a task and Alice asks «Что передать Доту?» using
+`shitova.gpu`, then opens wake-wordless listening. The next utterance goes to Dot
+without reclassification. Say «отмена» to cancel, or let the 15-second task window
+expire. The prompt does not post an empty message to Slack.
+
+After each successful final Dot reply finishes playing and no more reply segments are
 queued, `dot-station` automatically opens Plum's native wake-wordless listening
 window via `maind --cli`: it times out after about 3 seconds of silence and stays
 open while you speak. Auto-listening is skipped on TTS/playback errors or when
@@ -21,11 +31,30 @@ dialog window posts follow-up turns into the same Slack thread. Follow-ups play
 only a soft chime instead of a spoken handoff. Household commands still go to
 Alice, and closing phrases such as «спасибо» or «не надо» close the thread.
 Alice's native listening ring stays available during the window.
+Interim statuses tagged with `[wait]` (case-insensitive), short Russian hold-on
+phrases such as «Секунду.», and continuation promises such as «сейчас перепроверю»
+are spoken with `[wait]` stripped. The purple waiting LED stays on until the real
+answer arrives, without opening follow-up listening early.
 
 The local Mac speech server provides `POST /v1/stt`, `POST /v1/tts`, and
 `GET /health`. Local microphone capture and HTTP STT submission are not yet wired
 into the daemon. The package includes a two-tone notification WAV for Dot handoffs
 and follow-ups.
+
+## Recommended Dot instructions for `#dot-station`
+
+Add this to Dot's instructions for the channel:
+
+```text
+Treat #dot-station as a direct voice conversation with the user.
+Treat third-person delegated phrasing such as «поручи Доту...» or
+«пусть Дот расскажет...» as a direct request to you, and answer the user directly.
+Keep answers concise and speech-friendly. Avoid raw URLs and heavy Markdown tables.
+Skip interim filler messages such as «Секунду...» when possible. If you send an
+interim status before the real answer, append [wait] to that status so the speaker
+stays in waiting mode instead of opening the microphone early. Do not tag the
+final answer with [wait].
+```
 
 ## Build and test
 
@@ -83,6 +112,10 @@ successful config check unless `DOT_STATION_NO_START=1`.
 The boot hook retries startup up to 12 times, five seconds apart, while Wi-Fi
 comes up. Logs and the PID file default to `/tmp/dot-station.log` and
 `/tmp/dot-station.pid` to keep logs off NAND.
+At startup, `scripts/service.sh` sets kernel `printk` to `1` and
+`exception-trace` to `0` to silence Plum's `do_ni_syscall` UART spam. It skips
+these writes when the `/proc/sys` files are absent or not writable; failed writes
+do not prevent startup.
 
 For sandbox installs, set `DOT_STATION_DIR`, `DOT_STATION_INIT_DIR`,
 `DOT_STATION_PID_FILE`, and `DOT_STATION_LOG_FILE`. Set

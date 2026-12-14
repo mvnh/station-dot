@@ -1,0 +1,717 @@
+text,route,group
+"Поставь будильник на семь, завтра экзамен",alice,alarm_exam
+Разбуди меня в шесть утра перед зачётом,alice,alarm_exam
+Заведи будильник на восемь мне завтра на экзамен,alice,alarm_exam
+Мне завтра сдавать матан поставь будильник на шесть тридцать,alice,alarm_exam
+Не зови Дота просто заведи будильник к экзамену,alice,alarm_exam
+Во сколько мне встать чтобы успеть на экзамен?,dot_by_scope,alarm_exam
+Рассчитай когда проснуться с учётом моего экзамена и дороги,dot_by_scope,alarm_exam
+Попроси Дота разбудить меня перед экзаменом,dot_explicit,alarm_exam
+Дот говорил что перед экзаменом нужен сон сколько спать,alice,alarm_exam
+Дот поставь будильник на семь,dot_explicit,alarm_exam
+Будильник на девять завтра собеседование,alice,alarm_work
+Поставь мне будильник на восемь у меня встреча,alice,alarm_work
+Разбуди в половине седьмого утром на работу,alice,alarm_work
+Выключи мой утренний будильник,alice,alarm_work
+Отложи будильник на десять минут,alice,alarm_work
+Помоги мне выбрать время подъёма перед моим собеседованием,dot_by_scope,alarm_work
+Поручи Доту поставить будильник перед встречей,dot_explicit,alarm_work
+Дотик разбуди меня завтра пораньше,dot_explicit,alarm_work
+Зачем Дот предлагает вставать рано что это даёт,alice,alarm_work
+Что такое умный будильник,alice,alarm_work
+Как работает будильник в телефоне,alice,alarm_work
+Дот не отменяй будильник только перенеси его на час,dot_explicit,alarm_work
+Дот заведи будильник на шесть,dot_explicit,alarm_work
+Без Дота поставь таймер на 5 минут,alice,kitchen_timer
+Таймер на двадцать минут для пирога,alice,kitchen_timer
+Засеки три минуты для чая,alice,kitchen_timer
+Сколько осталось на кухонном таймере,alice,kitchen_timer
+Не надо звать Дота включи таймер на макароны,alice,kitchen_timer
+Удали таймер для риса,alice,kitchen_timer
+Попроси Дота поставить таймер на пять минут,dot_explicit,kitchen_timer
+Пусть dot засечёт время для пельменей,dot_explicit,kitchen_timer
+Дот советует варить пельмени десять минут это верно,alice,kitchen_timer
+Что такое кухонный таймер,alice,kitchen_timer
+Как работает таймер обратного отсчёта,alice,kitchen_timer
+Дот поставь кухонный таймер,dot_explicit,kitchen_timer
+Дот не выключай таймер только скажи остаток,dot_explicit,kitchen_timer
+Поставь таймер на сорок минут я готовлюсь к зачёту,alice,study_timer
+Засеки полчаса на подготовку к экзамену,alice,study_timer
+Включи таймер помодоро на двадцать пять минут,alice,study_timer
+Останови таймер для занятий,alice,study_timer
+Добавь пять минут к таймеру для чтения,alice,study_timer
+Помоги мне распределить время на подготовку к зачёту,dot_by_scope,study_timer
+Дот поставь таймер на учёбу,dot_explicit,study_timer
+Поручи дотику засечь десять минут,dot_explicit,study_timer
+Дот сказал что таймер помогает сосредоточиться почему,alice,study_timer
+Какая сейчас погода за окном,alice,current_weather
+Не зови Дота скажи сама какая погода,alice,current_weather
+Не зови Дота какая погода,alice,current_weather
+Сколько градусов на улице сейчас,alice,current_weather
+На улице идёт дождь?,alice,current_weather
+Нужен ли сегодня зонт,alice,current_weather
+Попроси Дота сказать какая погода,dot_explicit,current_weather
+Спроси у Дота сколько градусов за окном,dot_explicit,current_weather
+Дот обещал дождь а сейчас какая погода,alice,current_weather
+Завтра будет холоднее чем сегодня?,alice,forecast
+Расскажи прогноз погоды на выходные,alice,forecast
+Будет ли снег в пятницу,alice,forecast
+Какая погода в Казани на неделю,alice,forecast
+Без помощи Дота расскажи прогноз на вечер,alice,forecast
+Пусть Дот узнает прогноз на неделю,dot_explicit,forecast
+Дотик какая погода будет в субботу,dot_explicit,forecast
+Передай Доту вопрос будет ли дождь,dot_explicit,forecast
+Почему Дот ошибся в прогнозе погоды,alice,forecast
+Что такое циклон,alice,forecast
+Кто такой метеоролог,alice,forecast
+Как работает прогнозирование погоды,alice,forecast
+Дот какая погода в пятницу,dot_explicit,forecast
+Дот не ищи прогноз на неделю только на завтра,dot_explicit,forecast
+Включи свет на кухне,alice,lighting
+Сделай освещение в спальне потише,alice,lighting
+Выключи все лампы дома,alice,lighting
+Алиса без Дота включи ночник,alice,lighting
+Установи яркость света на сорок процентов,alice,lighting
+Переключи подсветку на синий цвет,alice,lighting
+Дот включи свет в коридоре,dot_explicit,lighting
+Попроси Дота выключить люстру,dot_explicit,lighting
+Дот тут ни при чём просто включи свет,alice,lighting
+Выключи розетку у окна,alice,sockets
+Включи обогреватель в детской,alice,sockets
+Запусти робот пылесос,alice,sockets
+Останови уборку пылесоса,alice,sockets
+Не обращайся к Доту отключи вентилятор,alice,sockets
+Включи увлажнитель в комнате,alice,sockets
+Поручи Доту запустить пылесос,dot_explicit,sockets
+Пусть dota выключит розетку,dot_explicit,sockets
+Что такое умная розетка,alice,sockets
+Дот отключён запусти пылесос сама,alice,sockets
+Сделай температуру кондиционера двадцать два,alice,climate
+В комнате жарко включи кондиционер,alice,climate
+Закрой шторы в гостиной,alice,climate
+Открой жалюзи на кухне,alice,climate
+Не зови Дота убавь отопление,alice,climate
+Какой уровень влажности в спальне,alice,climate
+Спроси у dot температуру дома,dot_explicit,climate
+Дот закрой шторы пожалуйста,dot_explicit,climate
+Как работает термостат,alice,climate
+Дот сказал проветривать комнату зачем это нужно,alice,climate
+Как работает увлажнитель воздуха,alice,climate
+Дот включи кондиционер в спальне,dot_explicit,climate
+Дот не открывай окно просто убавь температуру,dot_explicit,climate
+Включи джаз на кухне,alice,music_play
+Поставь музыку для работы,alice,music_play
+Включи мой любимый плейлист,alice,music_play
+Не надо Дота просто включи рок,alice,music_play
+Поставь что-нибудь спокойное для подготовки к экзамену,alice,music_play
+Запусти радио с классикой,alice,music_play
+Дотик включи музыку,dot_explicit,music_play
+Попроси Дота поставить джаз,dot_explicit,music_play
+Дот рассказывал про джаз включи мне джаз,alice,music_play
+Что такое эмбиент,alice,music_play
+Кто такой Чарли Паркер,alice,music_play
+Как работает подбор музыки по настроению,alice,music_play
+Дот включи рок,dot_explicit,music_play
+Дот не меняй плейлист просто включи его,dot_explicit,music_play
+Переключи на следующий трек,alice,music_control
+Сделай музыку тише,alice,music_control
+Останови воспроизведение,alice,music_control
+Поставь песню на повтор,alice,music_control
+Без Дота прибавь громкость на колонке,alice,music_control
+Кто исполняет эту песню,alice,music_control
+Пусть Дот переключит песню,dot_explicit,music_control
+Дот сделай громче,dot_explicit,music_control
+Как работает музыкальная колонка,alice,music_control
+Дот не нужен музыку потише,alice,music_control
+Дот не переключай трек только убавь звук,dot_explicit,music_control
+Дот сделай музыку тише,dot_explicit,music_control
+Расскажи анекдот,alice,jokes
+Знаешь смешную шутку про котов,alice,jokes
+Рассмеши меня коротким анекдотом,alice,jokes
+Не подключай Дота расскажи что-нибудь смешное,alice,jokes
+Расскажи детскую шутку,alice,jokes
+Поручи Доту рассказать анекдот,dot_explicit,jokes
+Пусть дотик пошутит про программистов,dot_explicit,jokes
+Дот расскажи смешную историю,dot_explicit,jokes
+Дот рассказал несмешную шутку расскажи другую сама,alice,jokes
+Что такое каламбур,alice,jokes
+Кто такой стендап-комик,alice,jokes
+Как работает юмор,alice,jokes
+Дот пошути пожалуйста,dot_explicit,jokes
+Дот не рассказывай длинную историю только короткую шутку,dot_explicit,jokes
+Расскажи короткий интересный факт,alice,facts
+Почему небо голубое,alice,facts
+Сколько ног у паука,alice,facts
+Как спят дельфины,alice,facts
+Не зови Дота ответь сама почему трава зелёная,alice,facts
+Пусть Дот расскажет короткий факт,dot_explicit,facts
+Пусть dota расскажет короткий факт,dot_explicit,facts
+Спроси у Дота интересный факт про космос,dot_explicit,facts
+Дот сказал что у осьминога три сердца это правда,alice,facts
+Что такое созвездие,alice,facts
+Как работает телескоп,alice,facts
+Как работает микроскоп,alice,facts
+Как работает компас,alice,facts
+Дот расскажи факт про животных,dot_explicit,facts
+Дот не говори о космосе лучше про океан,dot_explicit,facts
+Что такое анархизм,alice,politics
+Объясни что означает демократия,alice,politics
+Кто такие стоики,alice,politics
+В чём разница социализма и капитализма,alice,politics
+Без Дота объясни что такое республика,alice,politics
+Спроси у Дота про анархизм,dot_explicit,politics
+Поручи Доту объяснить политические термины,dot_explicit,politics
+Дот расскажи про философию стоицизма,dot_explicit,politics
+Дот упоминал Аристотеля кто это такой,alice,politics
+Что такое федерация,alice,politics
+Кто такой Платон,alice,politics
+Как работает парламент,alice,politics
+Дот объясни что такое анархизм,dot_explicit,politics
+Когда основали Санкт-Петербург,alice,history
+Кто первым полетел в космос,alice,history
+Расскажи про древний Рим,alice,history
+В каком году была Куликовская битва,alice,history
+Сама ответь без Дота кто построил пирамиды,alice,history
+Попроси Дота рассказать про историю Москвы,dot_explicit,history
+Пусть dot объяснит причины падения Рима,dot_explicit,history
+Спроси у дотика про Гагарина,dot_explicit,history
+Дот говорил о Петре Первом когда он жил,alice,history
+Что такое летопись,alice,history
+Кто такой Иван Фёдоров,alice,history
+Как работает археолог,alice,history
+Дот расскажи про историю космонавтики,dot_explicit,history
+Сколько будет двенадцать умножить на семь,alice,calculations
+Переведи сто долларов в рубли,alice,calculations
+Сколько граммов в килограмме,alice,calculations
+Вычисли квадратный корень из ста сорока четырёх,alice,calculations
+Дот не нужен посчитай двадцать процентов от тысячи,alice,calculations
+Дот посчитай сколько будет дважды два,dot_explicit,calculations
+Поручи Доту перевести мили в километры,dot_explicit,calculations
+Спроси у dota текущий курс валют,dot_explicit,calculations
+Дот утверждает что семь на восемь пятьдесят шесть проверь сама,alice,calculations
+Что такое процент,alice,calculations
+Как приготовить сырники,alice,recipes
+Сколько варить яйца вкрутую,alice,recipes
+Дай рецепт борща,alice,recipes
+Что можно сделать из картошки,alice,recipes
+Не вызывай Дота расскажи рецепт блинов,alice,recipes
+Попроси Дота найти рецепт пирога,dot_explicit,recipes
+Дот как испечь хлеб,dot_explicit,recipes
+Пусть дотик объяснит как сварить рис,dot_explicit,recipes
+Дот советовал добавить соль сколько соли нужно на литр супа,alice,recipes
+Что такое бланширование,alice,recipes
+Как работает скороварка,alice,recipes
+Как работает индукционная плита,alice,recipes
+Дот сколько варить гречку,dot_explicit,recipes
+Дот не предлагай мясо только овощной рецепт,dot_explicit,recipes
+Как по-английски доброе утро,alice,translation
+Переведи слово счастье на немецкий,alice,translation
+Что значит слово дедлайн,alice,translation
+Как правильно пишется слово сессия,alice,translation
+Без Дота переведи эту фразу на французский,alice,translation
+Попроси Дота перевести предложение,dot_explicit,translation
+Дот объясни значение слова procrastination,dot_explicit,translation
+Пусть dot переведёт приветствие,dot_explicit,translation
+Дот перевёл слово иначе как правильно по-английски спасибо,alice,translation
+Что такое транскрипция,alice,translation
+Кто такой переводчик-синхронист,alice,translation
+Как работает машинный перевод,alice,translation
+Дот переведи привет на испанский,dot_explicit,translation
+Сколько сейчас времени,alice,clock
+Какая сегодня дата,alice,clock
+Какой день недели будет первого мая,alice,clock
+Сколько времени в Токио,alice,clock
+Не зови Дота просто скажи который час,alice,clock
+Поручи Доту сказать точное время,dot_explicit,clock
+Дот какое сегодня число,dot_explicit,clock
+Спроси у Дота время в Лондоне,dot_explicit,clock
+Как работает часовой механизм,alice,clock
+Что такое часовой пояс,alice,clock
+Дот назвал другое время сколько сейчас на самом деле,alice,clock
+Как работает электронный календарь,alice,clock
+Дот скажи который час,dot_explicit,clock
+Что такое Дот?,alice,dot_definition
+Кто такой Дот?,alice,dot_definition
+Как работает Дот?,alice,dot_definition
+Объясни что умеет Дот,alice,dot_definition
+Дот это человек или программа?,alice,dot_definition
+Чем Дот отличается от Алисы,alice,dot_definition
+Почему помощник называется Дотом,alice,dot_definition
+Что означает название dot,alice,dot_definition
+Какие герои сейчас в мете в доте,alice,dota_game
+Когда турнир по доте,alice,dota_game
+Кто выиграл чемпионат по Dota,alice,dota_game
+Расскажи правила доты для новичка,alice,dota_game
+Сколько игроков в команде dota два,alice,dota_game
+Какая последняя версия доты,alice,dota_game
+Как научиться играть за саппорта в доте,alice,dota_game
+Кто такой Инвокер в Dota,alice,dota_game
+Какие фильмы идут в кино,alice,entertainment
+Расскажи сюжет фильма Интерстеллар,alice,entertainment
+Когда выйдет новый сезон этого сериала,alice,entertainment
+Какой рейтинг у этого фильма,alice,entertainment
+Без Дота посоветуй комедию на вечер,alice,entertainment
+Попроси Дота подобрать кино на вечер,dot_explicit,entertainment
+Дот расскажи о новом сериале,dot_explicit,entertainment
+Пусть dota посоветует мультфильм,dot_explicit,entertainment
+Дот упомянул фильм Дюна кто его режиссёр,alice,entertainment
+Кто такой Хаяо Миядзаки,alice,entertainment
+Что такое документальное кино,alice,entertainment
+Как работает проектор в кинотеатре,alice,entertainment
+Дот посоветуй фильм,dot_explicit,entertainment
+Кто выиграл вчера футбольный матч,alice,sports
+Когда играет сборная по хоккею,alice,sports
+Сколько длится баскетбольный матч,alice,sports
+Объясни правило офсайда,alice,sports
+Не зови Дота скажи счёт матча,alice,sports
+Спроси у Дота результаты чемпионата,dot_explicit,sports
+Поручи dot узнать счёт игры,dot_explicit,sports
+Дот расскажи про футбол,dot_explicit,sports
+Дот сказал что матч закончился какой счёт,alice,sports
+Что такое пенальти,alice,sports
+Кто такой вратарь,alice,sports
+Как работает видеоповтор в футболе,alice,sports
+Дот кто выиграл матч,dot_explicit,sports
+Что у меня по зимней сессии?,dot_by_scope,winter_session
+Посмотри моё расписание зимних экзаменов,dot_by_scope,winter_session
+Какие предметы я ещё не сдал в этой сессии,dot_by_scope,winter_session
+Помоги составить мой план подготовки на сессию,dot_by_scope,winter_session
+Сколько экзаменов у меня осталось зимой,dot_by_scope,winter_session
+Проверь мои даты сдачи экзаменов,dot_by_scope,winter_session
+Дот напомни что у меня по сессии,dot_explicit,winter_session
+Попроси Дота разобрать моё расписание экзаменов,dot_explicit,winter_session
+Когда у меня первый экзамен этой зимой,dot_by_scope,winter_session
+Что у меня завтра по сессии,dot_by_scope,winter_session
+Какие предметы осталось пересдать,dot_by_scope,winter_session
+Хватит ли мне двух дней на подготовку к экзамену,dot_by_scope,winter_session
+Когда выходить на зимний экзамен,dot_by_scope,winter_session
+Дот не перестраивай план подготовки только найди дату экзамена,dot_explicit,winter_session
+Когда у меня пересдача по матану,dot_by_scope,math_retake
+Что осталось закрыть по моему матанализу,dot_by_scope,math_retake
+Найди дату моей пересдачи в переписке,dot_by_scope,math_retake
+Какие билеты мне повторить перед матаном,dot_by_scope,math_retake
+Составь мне план подготовки к пересдаче,dot_by_scope,math_retake
+Позови Дота и поручи ему рассказать мне что осталось по матану и пусть он уточнит дату пересдачи,dot_explicit,math_retake
+Дот проверь мои долги по матану,dot_explicit,math_retake
+Спроси у Дота когда моя пересдача,dot_explicit,math_retake
+Сколько дней у меня до пересдачи,dot_by_scope,math_retake
+В какой аудитории будет пересдача матана,dot_by_scope,math_retake
+Когда мне сдавать курсовую,dot_by_scope,coursework
+Какие замечания преподавателя к моей курсовой,dot_by_scope,coursework
+Найди мои заметки по курсовому проекту,dot_by_scope,coursework
+Что я обещал исправить в работе к пятнице,dot_by_scope,coursework
+Помоги распределить мои задачи по курсовой,dot_by_scope,coursework
+Сравни мой черновик с требованиями кафедры,dot_by_scope,coursework
+Поручи Доту проверить мою курсовую,dot_explicit,coursework
+Дотик посмотри мой план курсовой,dot_explicit,coursework
+Какие лабораторные у меня не сданы,dot_by_scope,labs
+Посмотри мои долги по лабораторным,dot_by_scope,labs
+Напомни когда мне защищать лабораторную,dot_by_scope,labs
+Что преподаватель писал мне про отчёт,dot_by_scope,labs
+Составь мой список лабораторных на неделю,dot_by_scope,labs
+Какие правки я должен внести в отчёт,dot_by_scope,labs
+Пусть Дот проверит мои лабораторные,dot_explicit,labs
+Спроси у dota сроки защиты моих работ,dot_explicit,labs
+Когда у меня защита лабораторной,dot_by_scope,labs
+Когда у меня консультация по диплому,dot_by_scope,thesis
+Что научрук написал про мою дипломную работу,dot_by_scope,thesis
+Какие главы мне осталось написать,dot_by_scope,thesis
+Найди письмо с замечаниями к моему диплому,dot_by_scope,thesis
+Помоги мне спланировать подготовку к защите,dot_by_scope,thesis
+Напомни мои договорённости с научным руководителем,dot_by_scope,thesis
+Передай Доту что мне назначили защиту,dot_explicit,thesis
+Дот проверь сроки моей дипломной работы,dot_explicit,thesis
+Какие дедлайны на этой неделе?,dot_by_scope,weekly_deadlines
+Посмотри мои ближайшие сроки сдачи,dot_by_scope,weekly_deadlines
+Собери мои задачи с дедлайнами до воскресенья,dot_by_scope,weekly_deadlines
+Что из моих задач уже просрочено,dot_by_scope,weekly_deadlines
+Какой мой дедлайн самый срочный,dot_by_scope,weekly_deadlines
+Напомни мне о незакрытых сроках за неделю,dot_by_scope,weekly_deadlines
+Попроси Дота проверить мои дедлайны,dot_explicit,weekly_deadlines
+Пусть дотик соберёт сроки моих задач,dot_explicit,weekly_deadlines
+Что у меня завтра в календаре,dot_by_scope,daily_calendar
+Когда моя первая встреча завтра,dot_by_scope,daily_calendar
+Проверь свободное время в моём расписании,dot_by_scope,daily_calendar
+Успею ли я на свою встречу после занятий,dot_by_scope,daily_calendar
+Составь план моего дня по календарю,dot_by_scope,daily_calendar
+Не пересекаются ли мои встречи во вторник,dot_by_scope,daily_calendar
+Дот не меняй расписание только проверь дату,dot_explicit,daily_calendar
+Поручи Доту проверить мой календарь,dot_explicit,daily_calendar
+Напомни мои планы на выходные,dot_by_scope,weekend_plans
+Что я запланировал на субботу,dot_by_scope,weekend_plans
+Посмотри куда я собирался пойти в воскресенье,dot_by_scope,weekend_plans
+Свободен ли у меня вечер в субботу,dot_by_scope,weekend_plans
+Когда мы с друзьями договорились встретиться,dot_by_scope,weekend_plans
+Собери мои планы на ближайшие выходные,dot_by_scope,weekend_plans
+Спроси у Дота про мои планы на субботу,dot_explicit,weekend_plans
+Дотик проверь мой календарь на выходные,dot_explicit,weekend_plans
+Что у меня на вечер в воскресенье,dot_by_scope,weekend_plans
+Когда встречаемся с друзьями в субботу,dot_by_scope,weekend_plans
+Во сколько мне выходить на прогулку с ребятами,dot_by_scope,weekend_plans
+Успею ли я на вечеринку после работы,dot_by_scope,weekend_plans
+Не совпадают ли мои планы на субботний вечер,dot_by_scope,weekend_plans
+Дот не отменяй встречу с друзьями только проверь время,dot_explicit,weekend_plans
+Посмотри какие вакансии сейчас на рынке,dot_by_scope,vacancy_search
+Найди вакансии разработчика под мой опыт,dot_by_scope,vacancy_search
+Какие компании сейчас ищут стажёров,dot_by_scope,vacancy_search
+Подбери мне вакансии с удалённой работой,dot_by_scope,vacancy_search
+Сравни требования свежих вакансий с моими навыками,dot_by_scope,vacancy_search
+Проанализируй рынок работы для моей специальности,dot_by_scope,vacancy_search
+Попроси Дота поискать мне вакансии,dot_explicit,vacancy_search
+Дот найди подходящую работу,dot_explicit,vacancy_search
+Где сейчас ищут людей с моим опытом,dot_by_scope,vacancy_search
+Какие вакансии мне подходят без коммерческого опыта,dot_by_scope,vacancy_search
+Найди работу на неполный день под моё расписание,dot_by_scope,vacancy_search
+Посмотри что исправить в моём резюме,dot_by_scope,resume
+Помоги обновить мой опыт работы в резюме,dot_by_scope,resume
+Сравни моё резюме с требованиями вакансии,dot_by_scope,resume
+Каких навыков не хватает в моём резюме,dot_by_scope,resume
+Подготовь мне сопроводительное письмо,dot_by_scope,resume
+Найди последнюю версию моего резюме в заметках,dot_by_scope,resume
+Поручи дотику проверить моё резюме,dot_explicit,resume
+Дот помоги мне с сопроводительным письмом,dot_explicit,resume
+Что мне повторить перед моим собеседованием,dot_by_scope,interview
+Найди письмо рекрутера о моей встрече,dot_by_scope,interview
+Какие вопросы мне задавали на прошлом интервью,dot_by_scope,interview
+Подготовь план моего технического интервью,dot_by_scope,interview
+Когда у меня созвон с работодателем,dot_by_scope,interview
+Напомни что я обещал прислать рекрутеру,dot_by_scope,interview
+Пусть Дот подготовит меня к собеседованию,dot_explicit,interview
+Спроси у dot когда моё интервью,dot_explicit,interview
+Во сколько у меня встреча с рекрутером,dot_by_scope,interview
+В каком офисе будет собеседование,dot_by_scope,interview
+Когда выходить на моё интервью,dot_by_scope,interview
+У меня завтра техническое интервью или разговор с кадровиком,dot_by_scope,interview
+Не пересекается ли собеседование с моей учёбой,dot_by_scope,interview
+Дот не пиши рекрутеру только проверь дату интервью,dot_explicit,interview
+Сравни предложения о работе которые мне прислали,dot_by_scope,job_offers
+Какой из моих офферов выгоднее,dot_by_scope,job_offers
+Напомни условия моего предложения от компании,dot_by_scope,job_offers
+Что я обсуждал с рекрутером про зарплату,dot_by_scope,job_offers
+Помоги мне ответить на оффер,dot_by_scope,job_offers
+Проверь письмо с условиями моего трудоустройства,dot_by_scope,job_offers
+Дот сравни мои офферы,dot_explicit,job_offers
+Попроси Дота изучить предложения о работе,dot_explicit,job_offers
+Сколько мне предлагают в компании из вчерашнего письма,dot_by_scope,job_offers
+Что мне ответить на предложение о работе,dot_by_scope,job_offers
+Что важного пришло мне на почту,dot_by_scope,inbox
+Проверь мои непрочитанные письма,dot_by_scope,inbox
+Найди в моей почте письмо от деканата,dot_by_scope,inbox
+Есть ли ответ на моё вчерашнее письмо,dot_by_scope,inbox
+Собери краткую сводку моей почты за день,dot_by_scope,inbox
+Кому я ещё не ответил по электронной почте,dot_by_scope,inbox
+Поручи Доту проверить мою почту,dot_explicit,inbox
+Дотик найди письмо от преподавателя,dot_explicit,inbox
+Есть ли у меня новые письма от университета,dot_by_scope,inbox
+Что мне написали из деканата,dot_by_scope,inbox
+Как мне ответить на письмо научрука,dot_by_scope,inbox
+Дот не отвечай на письма только проверь входящие,dot_explicit,inbox
+Найди мои заметки про поездку,dot_by_scope,notes
+Что я записывал о новой идее,dot_by_scope,notes
+Покажи мои последние записи по проекту,dot_by_scope,notes
+Найди в моих заметках ссылку на статью,dot_by_scope,notes
+Собери мои заметки о подготовке к экзамену,dot_by_scope,notes
+Где у меня записан список книг,dot_by_scope,notes
+Поручи дотику найти мои заметки,dot_explicit,notes
+Спроси у Дота где мои записи,dot_explicit,notes
+Что у меня записано по поводу отпуска,dot_by_scope,notes
+Какие ссылки я сохранял в прошлый вторник,dot_by_scope,notes
+Что мы вчера обсуждали?,dot_by_scope,dialog_history
+Напомни о чём мы говорили на прошлой неделе,dot_by_scope,dialog_history
+Вернись к нашему разговору о работе,dot_by_scope,dialog_history
+Какие выводы мы сделали в прошлый раз,dot_by_scope,dialog_history
+Найди ссылку которую ты мне присылал вчера,dot_by_scope,dialog_history
+Что я тебе рассказывал о своих планах,dot_by_scope,dialog_history
+Дот вспомни наш последний разговор,dot_explicit,dialog_history
+Попроси Дота найти вчерашнее обсуждение,dot_explicit,dialog_history
+К чему мы пришли в нашем разговоре утром,dot_by_scope,dialog_history
+О чём я спрашивал тебя вчера вечером,dot_by_scope,dialog_history
+Дот не начинай новую тему вернись к нашему разговору,dot_explicit,dialog_history
+Какие задачи у меня остались на сегодня,dot_by_scope,tasks_today
+Проверь мой список незавершённых дел,dot_by_scope,tasks_today
+Что мне сделать в первую очередь из моего списка,dot_by_scope,tasks_today
+Разбей мои сегодняшние задачи на шаги,dot_by_scope,tasks_today
+Напомни что я обещал закончить сегодня,dot_by_scope,tasks_today
+Какие дела я перенёс со вчера на сегодня,dot_by_scope,tasks_today
+Спроси у dot про мои задачи,dot_explicit,tasks_today
+Пусть Дот разберёт мой список дел,dot_explicit,tasks_today
+Как продвигается мой личный проект,dot_by_scope,project_progress
+Что мы решили по моему приложению,dot_by_scope,project_progress
+Собери мои незакрытые задачи по проекту,dot_by_scope,project_progress
+Какие идеи я откладывал в бэклог,dot_by_scope,project_progress
+Составь план следующего этапа моего проекта,dot_by_scope,project_progress
+Напомни наши договорённости о выпуске приложения,dot_by_scope,project_progress
+Поручи Доту оценить прогресс моего проекта,dot_explicit,project_progress
+Дот напомни мои задачи по приложению,dot_explicit,project_progress
+Что осталось исправить в приложении,dot_by_scope,project_progress
+Какие правки мне нужно внести в проект,dot_by_scope,project_progress
+Кто должен проверить мой код,dot_by_scope,project_progress
+Как у меня идёт работа над приложением,dot_by_scope,project_progress
+Дот не редактируй проект только найди задачи,dot_explicit,project_progress
+Что мне почитать для моей подготовки к экзамену,dot_by_scope,study_reading
+Какие главы учебника мне ещё нужно пройти,dot_by_scope,study_reading
+Найди мои конспекты по линейной алгебре,dot_by_scope,study_reading
+Составь мне план повторения по моим конспектам,dot_by_scope,study_reading
+Что из моего списка литературы осталось прочитать,dot_by_scope,study_reading
+Напомни какие темы у меня плохо получаются,dot_by_scope,study_reading
+Пусть dota найдёт мои учебные заметки,dot_explicit,study_reading
+Дот помоги разобрать мои конспекты,dot_explicit,study_reading
+Что у меня осталось по списку литературы,dot_by_scope,study_reading
+Какую главу мне читать следующей,dot_by_scope,study_reading
+Сколько я успел пройти по учебнику,dot_by_scope,study_reading
+Дот не переписывай конспект только найди нужный раздел,dot_explicit,study_reading
+Когда у меня запись к врачу,dot_by_scope,appointments
+Найди в моей почте подтверждение записи к стоматологу,dot_by_scope,appointments
+Проверь мой календарь на приём у терапевта,dot_by_scope,appointments
+Во сколько мне выходить на мой приём,dot_by_scope,appointments
+Какие документы мне просили взять в клинику,dot_by_scope,appointments
+Напомни что врач написал в моих заметках,dot_by_scope,appointments
+Спроси у Дота когда моя запись к врачу,dot_explicit,appointments
+Попроси Дота проверить время моего приёма,dot_explicit,appointments
+Когда у меня следующий приём,dot_by_scope,appointments
+В каком кабинете будет мой врач,dot_by_scope,appointments
+Успею ли я на приём после работы,dot_by_scope,appointments
+Не попадает ли запись к стоматологу на мои занятия,dot_by_scope,appointments
+Найди мои билеты на поезд,dot_by_scope,travel
+Во сколько у меня вылет в пятницу,dot_by_scope,travel
+Проверь письмо с бронью моего отеля,dot_by_scope,travel
+Какие вещи я планировал взять в поездку,dot_by_scope,travel
+Напомни детали моего маршрута на выходные,dot_by_scope,travel
+Что я ещё не забронировал для своей поездки,dot_by_scope,travel
+Дот найди мои билеты,dot_explicit,travel
+Пусть dot проверит мои бронирования,dot_explicit,travel
+Во сколько у меня отправление поезда,dot_by_scope,travel
+Когда выезжать чтобы успеть на мой рейс,dot_by_scope,travel
+Сколько я собирался потратить на поездку,dot_by_scope,travel
+Что у меня по подготовке к отпуску,dot_by_scope,travel
+Не отменили ли мой рейс,dot_by_scope,travel
+Напомни что я обещал купить домой,dot_by_scope,shopping_notes
+Найди мой список покупок в заметках,dot_by_scope,shopping_notes
+Что я хотел заказать на день рождения,dot_by_scope,shopping_notes
+Какие подарки я выбирал для родителей,dot_by_scope,shopping_notes
+Что осталось в моём списке покупок,dot_by_scope,shopping_notes
+Посмотри мои записи о выборе ноутбука,dot_by_scope,shopping_notes
+Поручи Доту найти мой список покупок,dot_explicit,shopping_notes
+Дотик напомни мои идеи подарков,dot_explicit,shopping_notes
+Сколько я планировал потратить на подарок,dot_by_scope,shopping_notes
+Что я выбирал из ноутбуков в прошлый раз,dot_by_scope,shopping_notes
+Какие варианты подарков мы обсуждали,dot_by_scope,shopping_notes
+Позови Дота,dot_explicit,invocation
+Позови Дота на помощь,dot_explicit,invocation
+Пригласи Дота поговорить,dot_explicit,invocation
+Хочу поговорить с Дотом,dot_explicit,invocation
+Свяжи меня с Дотом,dot_explicit,invocation
+Дай поговорить с дотиком,dot_explicit,invocation
+Позови dot пожалуйста,dot_explicit,invocation
+Позови dota на помощь,dot_explicit,invocation
+Дотик подключайся,dot_explicit,invocation
+Пусть Дот ответит мне,dot_explicit,invocation
+Передай Доту что я сдал зачёт,dot_explicit,send_news
+Сообщи Доту что я закончил работу,dot_explicit,send_news
+Скажи дотику что собеседование прошло хорошо,dot_explicit,send_news
+Передай dot мои новости про экзамен,dot_explicit,send_news
+Пусть Дот узнает что мне дали оффер,dot_explicit,send_news
+Напиши Доту что я сегодня опоздаю,dot_explicit,send_news
+Отправь Доту сообщение о моих планах,dot_explicit,send_news
+Дот запомни я сдал физику,dot_explicit,send_news
+Какие новости сегодня в мире,alice,news
+Расскажи главные новости науки,alice,news
+Что нового в технологиях за сегодня,alice,news
+Без Дота включи последние новости,alice,news
+Какой сегодня курс евро,alice,news
+Спроси у Дота главные новости,dot_explicit,news
+Дот расскажи о новостях науки,dot_explicit,news
+Пусть дотик сделает обзор технологий,dot_explicit,news
+Дот упоминал запуск ракеты когда он состоялся,alice,news
+Что такое нейросеть,alice,news
+Как работает голосовой помощник,alice,news
+Как работает поисковый робот,alice,news
+Как работает чат-бот,alice,news
+Дот расскажи новости,dot_explicit,news
+Какой рост у Эвереста,alice,geography
+Столица какой страны Лиссабон,alice,geography
+Сколько океанов на земле,alice,geography
+Где находится озеро Байкал,alice,geography
+Не зови Дота объясни почему бывают приливы,alice,geography
+Поручи Доту рассказать о Байкале,dot_explicit,geography
+Дот назови столицу Португалии,dot_explicit,geography
+Попроси dota объяснить что такое экватор,dot_explicit,geography
+Дот сказал что Байкал глубокий какая у него глубина,alice,geography
+Что такое архипелаг,alice,geography
+Что такое производная,alice,science
+Объясни второй закон Ньютона,alice,science
+Как работает электрический двигатель,alice,science
+Почему вода кипит при ста градусах,alice,science
+Без Дота расскажи про чёрные дыры,alice,science
+Пусть Дот объяснит закон Ома,dot_explicit,science
+Дотик расскажи про производные,dot_explicit,science
+Спроси у dot как работает реактор,dot_explicit,science
+Дот говорил что свет это волна объясни почему,alice,science
+Что такое атом,alice,science
+Как работает лазер,alice,science
+Как работает компьютер,alice,science
+Как работает интернет,alice,science
+Как работает искусственный интеллект,alice,science
+Дот объясни как устроен атом,dot_explicit,science
+Сколько часов нужно спать взрослому,alice,health_general
+Зачем нужна разминка перед бегом,alice,health_general
+Какие продукты содержат железо,alice,health_general
+Почему человек зевает,alice,health_general
+Не подключай Дота расскажи зачем нужны витамины,alice,health_general
+Дот расскажи о пользе прогулок,dot_explicit,health_general
+Попроси Дота объяснить зачем нужен сон,dot_explicit,health_general
+Поручи dota рассказать про разминку,dot_explicit,health_general
+Дот советовал больше ходить сколько шагов полезно,alice,health_general
+Что такое иммунитет,alice,health_general
+Как работает сердце человека,alice,health_general
+Как работает дыхание,alice,health_general
+Дот посоветуй упражнения для спины,dot_explicit,health_general
+Выключи телевизор,alice,television
+Переключи телевизор на первый канал,alice,television
+Включи приставку в гостиной,alice,television
+Поставь фильм на паузу,alice,television
+Обойдёмся без Дота выключи экран,alice,television
+Пусть Дот выключит телевизор,dot_explicit,television
+Дот переключи канал,dot_explicit,television
+Спроси у дотика как включить приставку,dot_explicit,television
+Дот не участвует просто поставь видео на паузу,alice,television
+Как работает телевизионный пульт,alice,television
+Дот выключи экран,dot_explicit,television
+Дот не переключай канал только поставь на паузу,dot_explicit,television
+Запомни мой новый план подготовки на неделю,dot_by_scope,save_plans
+Добавь в мои заметки идею для диплома,dot_by_scope,save_plans
+Сохрани мой список вопросов для преподавателя,dot_by_scope,save_plans
+Запиши что я решил по поводу стажировки,dot_by_scope,save_plans
+Обнови мои задачи по итогам нашей беседы,dot_by_scope,save_plans
+Сохрани в моих заметках выводы разговора,dot_by_scope,save_plans
+Передай Доту мой план подготовки,dot_explicit,save_plans
+Дот запиши идею для моего проекта,dot_explicit,save_plans
+Сохрани что мы решили на последней встрече,dot_by_scope,save_plans
+Какие идеи я ещё не перенёс в заметки,dot_by_scope,save_plans
+Какие курсы я собирался пройти,dot_by_scope,learning_goals
+Составь мой план изучения английского,dot_by_scope,learning_goals
+Что у меня осталось в плане самообучения,dot_by_scope,learning_goals
+Найди мои цели по изучению программирования,dot_by_scope,learning_goals
+Оцени мой прогресс по учебному плану,dot_by_scope,learning_goals
+Напомни какие упражнения мне давались сложно,dot_by_scope,learning_goals
+Попроси Дота проверить мои учебные цели,dot_explicit,learning_goals
+Пусть дотик обновит мой план обучения,dot_explicit,learning_goals
+Когда мне нужно оплатить мой курс,dot_by_scope,personal_payments
+Найди письмо с оплатой моего обучения,dot_by_scope,personal_payments
+Какие подписки я хотел отменить,dot_by_scope,personal_payments
+Проверь мои заметки о расходах на поездку,dot_by_scope,personal_payments
+Сколько я планировал потратить на ноутбук,dot_by_scope,personal_payments
+Напомни мои финансовые планы на месяц,dot_by_scope,personal_payments
+Спроси у Дота про мои подписки,dot_explicit,personal_payments
+Дот посмотри мои планы расходов,dot_explicit,personal_payments
+Напомни когда день рождения у моего коллеги,dot_by_scope,contacts
+Найди адрес который мне присылал Саша,dot_by_scope,contacts
+Как мы договорились поздравить маму,dot_by_scope,contacts
+Что я обещал отправить своему другу,dot_by_scope,contacts
+Найди в моей переписке телефон мастера,dot_by_scope,contacts
+Кого я собирался пригласить на встречу,dot_by_scope,contacts
+Поручи Доту найти адрес из моей переписки,dot_explicit,contacts
+Дот напомни мои договорённости с Сашей,dot_explicit,contacts
+Когда сдавать документы на мою стажировку,dot_by_scope,internship
+Какие документы я ещё не отправил работодателю,dot_by_scope,internship
+Найди мою переписку о летней практике,dot_by_scope,internship
+Помоги мне выбрать стажировку по моему опыту,dot_by_scope,internship
+Напомни мой план поиска практики,dot_by_scope,internship
+Что мне ответили по заявке на стажировку,dot_by_scope,internship
+Попроси Дота найти мою заявку на практику,dot_explicit,internship
+Пусть dota сравнит стажировки для меня,dot_explicit,internship
+Какие задачи мне назначили после созвона,dot_by_scope,meeting_notes
+Собери итоги моей вчерашней встречи,dot_by_scope,meeting_notes
+Найди мои записи с обсуждения проекта,dot_by_scope,meeting_notes
+Что я обещал команде сделать к понедельнику,dot_by_scope,meeting_notes
+Напомни кто за что отвечает в моём проекте,dot_by_scope,meeting_notes
+Какие вопросы мы оставили открытыми на созвоне,dot_by_scope,meeting_notes
+Дот подведи итоги моего созвона,dot_explicit,meeting_notes
+Поручи дотику найти мои заметки со встречи,dot_explicit,meeting_notes
+Что у меня по итогам обсуждения с командой,dot_by_scope,meeting_notes
+Какие правки меня попросили сделать после созвона,dot_by_scope,meeting_notes
+Когда у меня следующий созвон по проекту,dot_by_scope,meeting_notes
+Где будет проходить встреча нашей команды,dot_by_scope,meeting_notes
+Не забыли ли мы обсудить сроки моего проекта,dot_by_scope,meeting_notes
+Когда откроется ближайшая аптека,alice,local_places
+Где ближайшая остановка автобуса,alice,local_places
+Сколько ехать до центра города,alice,local_places
+Какие кафе сейчас открыты рядом,alice,local_places
+Не зови Дота найди ближайший магазин,alice,local_places
+Попроси Дота найти аптеку поблизости,dot_explicit,local_places
+Дот посмотри часы работы кафе,dot_explicit,local_places
+Пусть dot узнает расписание автобуса,dot_explicit,local_places
+Дот упоминал музей где находится Эрмитаж,alice,local_places
+Что такое планетарий,alice,local_places
+Как работает метро ночью,alice,local_places
+Дот найди кафе рядом,dot_explicit,local_places
+Как отмыть чайник от накипи,alice,household_advice
+Чем вывести пятно от кофе,alice,household_advice
+Как часто поливать кактус,alice,household_advice
+Можно ли стирать шерсть в горячей воде,alice,household_advice
+Без Дота объясни как почистить утюг,alice,household_advice
+Поручи Доту рассказать как ухаживать за цветами,dot_explicit,household_advice
+Дотик как отмыть плиту,dot_explicit,household_advice
+Спроси у dota как стирать свитер,dot_explicit,household_advice
+Дот советовал уксус чем ещё можно очистить чайник,alice,household_advice
+Что такое режим деликатной стирки,alice,household_advice
+Как работает стиральная машина,alice,household_advice
+Дот как ухаживать за кактусом,dot_explicit,household_advice
+Поставь напоминание вынести мусор в восемь,alice,simple_reminders
+Напомни через час выключить духовку,alice,simple_reminders
+Создай напоминание позвонить маме в шесть,alice,simple_reminders
+Завтра в девять напомни купить хлеб,alice,simple_reminders
+Не зови Дота напомни через полчаса проверить чайник,alice,simple_reminders
+Попроси Дота напомнить мне полить цветы,dot_explicit,simple_reminders
+Дот поставь напоминание про ужин,dot_explicit,simple_reminders
+Пусть дотик напомнит выключить плиту,dot_explicit,simple_reminders
+Дот не требуется напомни про стирку через час,alice,simple_reminders
+Что осталось сделать для моего переезда,dot_by_scope,moving
+Найди мои заметки по поиску квартиры,dot_by_scope,moving
+Когда я договорился смотреть квартиру,dot_by_scope,moving
+Сравни варианты жилья из моей переписки,dot_by_scope,moving
+Напомни мой список дел перед переездом,dot_by_scope,moving
+Какие документы мне нужны по нашей договорённости с хозяином,dot_by_scope,moving
+Дот посмотри мои планы переезда,dot_explicit,moving
+Попроси Дота найти переписку про квартиру,dot_explicit,moving
+Сколько я планировал потратить на переезд,dot_by_scope,moving
+Когда у меня встреча с хозяином квартиры,dot_by_scope,moving
+Какие дела я оставил на день переезда,dot_by_scope,moving
+Что я решил по поводу своей карьеры,dot_by_scope,career_plan
+Помоги составить план моего профессионального развития,dot_by_scope,career_plan
+Какие навыки мне подтянуть для новой работы,dot_by_scope,career_plan
+Найди мои заметки о смене специальности,dot_by_scope,career_plan
+Сравни мои карьерные цели с текущими задачами,dot_by_scope,career_plan
+Напомни какие компании я хотел рассмотреть,dot_by_scope,career_plan
+Пусть Дот проанализирует мой карьерный план,dot_explicit,career_plan
+Спроси у дотика о моих целях по работе,dot_explicit,career_plan
+Проверь моё расписание занятий на среду,dot_by_scope,class_schedule
+Какая у меня следующая пара,dot_by_scope,class_schedule
+В какой аудитории будет мой семинар,dot_by_scope,class_schedule
+Найди изменения в моём учебном расписании,dot_by_scope,class_schedule
+У меня завтра лекция или практика,dot_by_scope,class_schedule
+Когда мне выходить чтобы успеть на первую пару,dot_by_scope,class_schedule
+Дот уточни моё расписание занятий,dot_explicit,class_schedule
+Поручи Доту найти мою аудиторию,dot_explicit,class_schedule
+Какой у меня прогресс по подготовке к английскому,dot_by_scope,language_exam
+Какие темы мне повторить к языковому экзамену,dot_by_scope,language_exam
+Найди мои ошибки в последнем пробном тесте,dot_by_scope,language_exam
+Когда я записан на сдачу английского,dot_by_scope,language_exam
+Помоги спланировать мою подготовку к устной части,dot_by_scope,language_exam
+Что мне советовал преподаватель английского на прошлой неделе,dot_by_scope,language_exam
+Спроси у Дота про мои результаты теста,dot_explicit,language_exam
+Дотик составь мой план повторения английского,dot_explicit,language_exam
+В какой аудитории будет языковой экзамен,dot_by_scope,language_exam
+Когда у меня следующая тренировка по разговорному английскому,dot_by_scope,language_exam
+Что осталось исправить в моём пробном сочинении,dot_by_scope,language_exam
+Куда мне приходить на устную часть экзамена,dot_by_scope,language_exam
+Какие книги входят в школьную программу,alice,literature
+Кто написал Мастера и Маргариту,alice,literature
+Расскажи о творчестве Пушкина,alice,literature
+Что такое метафора,alice,literature
+Без Дота объясни разницу романа и повести,alice,literature
+Попроси Дота рассказать про Толстого,dot_explicit,literature
+Пусть dota объяснит что такое эпитет,dot_explicit,literature
+Дот расскажи стихотворение,dot_explicit,literature
+Дот упомянул Гоголя кто это,alice,literature
+Как работает рифма,alice,literature

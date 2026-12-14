@@ -3,6 +3,39 @@
 namespace dot_station::bridge {
 namespace {
 
+char ascii_lower(char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+bool starts_with_wait_marker(std::string_view text) {
+    constexpr std::string_view marker = "[wait]";
+    if (text.size() < marker.size()) return false;
+    for (std::size_t i = 0; i < marker.size(); ++i) {
+        if (ascii_lower(text[i]) != marker[i]) return false;
+    }
+    return true;
+}
+
+bool contains_wait_marker(std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (starts_with_wait_marker(text.substr(i))) return true;
+    }
+    return false;
+}
+
+std::string strip_wait_markers(std::string_view text) {
+    std::string result;
+    for (std::size_t i = 0; i < text.size();) {
+        if (starts_with_wait_marker(text.substr(i))) {
+            result.push_back(' ');
+            i += 6;
+        } else {
+            result.push_back(text[i++]);
+        }
+    }
+    return result;
+}
+
 std::string drop_code_blocks(std::string_view text) {
     std::string result;
     while (!text.empty()) {
@@ -115,10 +148,73 @@ std::string collapse_whitespace(std::string_view text) {
     return result;
 }
 
+std::string normalize_status_text(std::string_view text) {
+    std::string result;
+    for (std::size_t i = 0; i < text.size();) {
+        const auto start = i;
+        const auto byte = static_cast<unsigned char>(text[i++]);
+        unsigned codepoint = byte;
+        const unsigned length = byte >= 0xc2 && byte <= 0xdf ? 2 :
+                                byte >= 0xe0 && byte <= 0xef ? 3 :
+                                byte >= 0xf0 && byte <= 0xf4 ? 4 : 1;
+        if (length > 1 && start + length <= text.size()) {
+            unsigned decoded = byte & (0x7f >> length);
+            unsigned consumed = 1;
+            while (consumed < length) {
+                const auto next = static_cast<unsigned char>(text[start + consumed]);
+                if ((next & 0xc0) != 0x80) break;
+                decoded = (decoded << 6) | (next & 0x3f);
+                ++consumed;
+            }
+            if (consumed == length) {
+                codepoint = decoded;
+                i = start + length;
+            }
+        }
+        if (codepoint >= 0x0410 && codepoint <= 0x042f) codepoint += 0x20;
+        if (codepoint == 0x0401 || codepoint == 0x0451) codepoint = 0x0435;
+        const bool punctuation = (codepoint >= '!' && codepoint <= '/') ||
+                                 (codepoint >= ':' && codepoint <= '@') ||
+                                 (codepoint >= '[' && codepoint <= '`') ||
+                                 (codepoint >= '{' && codepoint <= '~') ||
+                                 codepoint == 0x00ab || codepoint == 0x00bb ||
+                                 (codepoint >= 0x2000 && codepoint <= 0x206f) ||
+                                 (codepoint >= 0x2e00 && codepoint <= 0x2e7f);
+        if (punctuation || codepoint == 0x00a0) {
+            result.push_back(' ');
+        } else if (codepoint < 0x80) {
+            result.push_back(ascii_lower(static_cast<char>(codepoint)));
+        } else if (codepoint >= 0x0430 && codepoint <= 0x044f) {
+            result.push_back(static_cast<char>(0xc0 | (codepoint >> 6)));
+            result.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+        } else {
+            result.append(text.substr(start, i - start));
+        }
+    }
+    return collapse_whitespace(result);
+}
+
 } // namespace
 
 std::string clean_for_speech(std::string_view slack_text) {
-    return collapse_whitespace(strip_markdown(decode_entities(parse_tokens(drop_code_blocks(slack_text)))));
+    return collapse_whitespace(strip_wait_markers(
+        strip_markdown(decode_entities(parse_tokens(drop_code_blocks(slack_text))))));
+}
+
+bool is_interim_status(std::string_view raw_or_cleaned_text) {
+    if (contains_wait_marker(raw_or_cleaned_text)) return true;
+    const auto phrase = normalize_status_text(raw_or_cleaned_text);
+    for (const auto stub : {"секунду", "секундочку", "минуту", "минутку", "одну секунду",
+                            "одну минуту", "подожди", "подождите", "сейчас", "момент",
+                            "проверяю", "смотрю", "ищу"}) {
+        if (phrase == stub) return true;
+    }
+    for (const auto stem : {"сейчас провер", "сейчас перепровер", "сейчас свер", "сейчас посмотр",
+                            "сейчас уточн", "сейчас найду", "сейчас гляну", "вернусь с",
+                            "пришлю результат", "уже проверяю", "уже смотрю"}) {
+        if (phrase.find(stem) != std::string::npos) return true;
+    }
+    return false;
 }
 
 } // namespace dot_station::bridge

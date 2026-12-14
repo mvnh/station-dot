@@ -85,6 +85,29 @@ void tracks_multi_message_thread_and_expires_follow_up_window() {
             "follow-up routing must require an active thread");
 }
 
+void tracks_awaiting_dot_state_and_expires_on_timeout() {
+    DialogFSM fsm;
+    require(!fsm.is_awaiting_dot(), "idle must not await a Dot task");
+    fsm.on_awaiting_dot_task(1000);
+    require(fsm.is_awaiting_dot() && fsm.state() == DialogState::Listening,
+            "bare Dot invocation must await a task while listening");
+    fsm.on_tick(15999);
+    require(fsm.is_awaiting_dot() && fsm.state() == DialogState::Listening,
+            "awaiting Dot task must remain active until the 15 second deadline");
+    fsm.on_tick(16000);
+    require(!fsm.is_awaiting_dot() && fsm.state() == DialogState::Idle,
+            "awaiting Dot task must expire to idle exactly at the deadline");
+
+    fsm.on_awaiting_dot_task(1000);
+    fsm.on_waiting_for_dot(2000);
+    require(!fsm.is_awaiting_dot() && fsm.state() == DialogState::WaitingForDot,
+            "Dot handoff must clear awaiting task state");
+    fsm.on_awaiting_dot_task(3000);
+    fsm.reset_to_idle();
+    require(!fsm.is_awaiting_dot() && fsm.state() == DialogState::Idle,
+            "reset must clear awaiting task state");
+}
+
 void preserves_root_thread_across_follow_up_turns_and_clears_on_error() {
     DialogFSM fsm;
     fsm.on_speech_posted("1700000001.000100", 1000);
@@ -262,6 +285,7 @@ int main() {
         {"HandoffPhraseSelector.RotatesThroughAllThreeRussianPhrases", rotates_through_all_three_russian_phrases},
         {"DialogFSM.MuteBlocksStartListeningButAllowsInterruptingSpeech", mute_blocks_start_listening_but_allows_interrupting_speech},
         {"DialogFSM.TracksMultiMessageThreadAndExpiresFollowUpWindow", tracks_multi_message_thread_and_expires_follow_up_window},
+        {"DialogFSM.TracksAwaitingDotStateAndExpiresOnTimeout", tracks_awaiting_dot_state_and_expires_on_timeout},
         {"DialogFSM.PreservesRootThreadAcrossFollowUpTurnsAndClearsOnError", preserves_root_thread_across_follow_up_turns_and_clears_on_error},
         {"DialogFSM.BusyWithDotAndWaitingTimeoutFailsOpenToIdle", busy_with_dot_and_waiting_timeout_fails_open_to_idle},
         {"DialogFSM.MapsStatesToExpectedLeds", maps_states_to_expected_leds},

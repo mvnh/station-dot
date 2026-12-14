@@ -19,6 +19,8 @@ is_running() {
 }
 
 start_service() {
+    [ -w /proc/sys/kernel/printk ] && printf '1\n' > /proc/sys/kernel/printk 2>/dev/null || :
+    [ -w /proc/sys/debug/exception-trace ] && printf '0\n' > /proc/sys/debug/exception-trace 2>/dev/null || :
     "$DOT_STATION_DIR/dot-station" --check-config "$DOT_STATION_DIR/config.toml" || return $?
     if is_running; then
         printf 'dot-station is already running (PID %s)\n' "$pid"

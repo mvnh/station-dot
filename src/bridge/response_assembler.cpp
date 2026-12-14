@@ -44,21 +44,23 @@ std::optional<SpokenSegment> ResponseAssembler::on_event(const SlackMessageEvent
 
     if (event.subtype.empty()) {
         if (event.ts.empty() || messages_.contains(event.ts)) return std::nullopt;
+        const bool is_interim = is_interim_status(event.text);
         const auto cleaned = clean_for_speech(event.text);
         if (cleaned.empty()) return std::nullopt;
         track_message(event.ts, cleaned);
-        return SpokenSegment{event.channel, event.ts, event.thread_ts, cleaned, false};
+        return SpokenSegment{event.channel, event.ts, event.thread_ts, cleaned, false, is_interim};
     }
 
     if (event.subtype == "message_changed") {
         const auto& key_ts = event.inner_ts.empty() ? event.ts : event.inner_ts;
         if (key_ts.empty()) return std::nullopt;
+        const bool is_interim = is_interim_status(event.text);
         const auto cleaned = clean_for_speech(event.text);
         if (cleaned.empty()) return std::nullopt;
         const auto found = messages_.find(key_ts);
         if (found == messages_.end()) {
             track_message(key_ts, cleaned);
-            return SpokenSegment{event.channel, key_ts, event.thread_ts, cleaned, false};
+            return SpokenSegment{event.channel, key_ts, event.thread_ts, cleaned, false, is_interim};
         }
 
         auto& previous = found->second;
@@ -71,7 +73,7 @@ std::optional<SpokenSegment> ResponseAssembler::on_event(const SlackMessageEvent
             if (last != std::string_view::npos) suffix = suffix.substr(0, last + 1);
             previous = cleaned;
             if (suffix.empty()) return std::nullopt;
-            return SpokenSegment{event.channel, key_ts, event.thread_ts, std::string(suffix), true};
+            return SpokenSegment{event.channel, key_ts, event.thread_ts, std::string(suffix), true, is_interim};
         }
         previous = cleaned;
     }

@@ -27,6 +27,7 @@ struct SpokenSegment {
     std::string thread_ts;
     std::string text;
     bool is_delta = false;
+    bool is_interim = false;
 };
 
 class ResponseAssembler {

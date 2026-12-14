@@ -7,7 +7,7 @@
 #include "core/logger.hpp"
 #include "hardware/ihardware.hpp"
 #include "router/http_route_classifier.hpp"
-#include "router/local_classifier.hpp"
+#include "router/hashed_ml_classifier.hpp"
 #include "router/uniproxy_proxy.hpp"
 #include "voice/http_speech_client.hpp"
 
@@ -51,7 +51,8 @@ std::int64_t now_ms() {
 
 struct DotPostRequest {
     std::string text;
-    dot_station::router::RouteSource source = dot_station::router::RouteSource::ExplicitDotRule;
+    dot_station::router::RouteSource source = dot_station::router::RouteSource::Classifier;
+    bool needs_task_prompt = false;
 };
 
 class PostQueue {
@@ -135,7 +136,7 @@ int run_proxy(const dot_station::core::Config& cfg, dot_station::core::Logger& l
     if (!cfg.classifier_url.empty()) {
         classifier = std::make_unique<router::HttpRouteClassifier>(cfg.classifier_url, logger);
     } else {
-        classifier = std::make_unique<router::LocalWeightedClassifier>();
+        classifier = std::make_unique<router::HashedMlClassifier>();
     }
     router::IntentRouter intent_router(classifier.get());
     auto dialer = router::make_mbedtls_upstream_dialer(cfg.uniproxy_upstream_url, cfg.ca_bundle_path, logger);
@@ -168,7 +169,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
     if (!cfg.classifier_url.empty()) {
         classifier = std::make_unique<router::HttpRouteClassifier>(cfg.classifier_url, logger);
     } else {
-        classifier = std::make_unique<router::LocalWeightedClassifier>();
+        classifier = std::make_unique<router::HashedMlClassifier>();
     }
     router::IntentRouter intent_router(classifier.get());
     auto dialer = router::make_mbedtls_upstream_dialer(cfg.uniproxy_upstream_url, cfg.ca_bundle_path, logger);
@@ -180,9 +181,12 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
 #endif
     router::UniproxyProxy proxy(static_cast<std::uint16_t>(cfg.uniproxy_proxy_port), intent_router, logger,
                                 std::move(dialer), [&](const router::RouteDecision& decision) {
-        if (decision.target == router::RouteTarget::Dot && !decision.forwarded_text.empty()) {
-            post_queue.push(DotPostRequest{decision.forwarded_text, decision.source});
-        } else if (decision.target == router::RouteTarget::Alice && decision.reason == "follow-up exit") {
+        if (decision.target == router::RouteTarget::Dot && decision.needs_task_prompt) {
+            post_queue.push(DotPostRequest{"", decision.source, true});
+        } else if (decision.target == router::RouteTarget::Dot && !decision.forwarded_text.empty()) {
+            post_queue.push(DotPostRequest{decision.forwarded_text, decision.source, false});
+        } else if (decision.target == router::RouteTarget::Alice &&
+                   (decision.reason == "follow-up exit" || decision.reason == "awaiting dot cancelled")) {
             std::lock_guard lock(fsm_mutex);
             fsm.reset_to_idle();
         }
@@ -199,6 +203,10 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
         std::lock_guard lock(fsm_mutex);
         fsm.on_tick(now_ms());
         return fsm.is_in_follow_up();
+    }, [&] {
+        std::lock_guard lock(fsm_mutex);
+        fsm.on_tick(now_ms());
+        return fsm.is_awaiting_dot();
     });
     hw.set_led(hardware::LedState::Off);
     int exit_code = 0;
@@ -235,11 +243,17 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                 bool should_trigger_listening = false;
                 {
                     std::lock_guard lock(fsm_mutex);
-                    if (played) fsm.on_speaking_finished(now_ms());
-                    else fsm.reset_to_idle();
-                    hw.set_led(hardware::LedState::Off);
-                    should_trigger_listening = played && !stop_requested.load() && !hw.is_muted() &&
-                                               speech_queue.size() == 0 && fsm.is_in_follow_up();
+                    if (played && segment->is_interim) {
+                        fsm.on_waiting_for_dot(now_ms());
+                        hw.set_led(hardware::LedState::WaitingForDot);
+                        logger.info("tandem", "Interim Dot status spoken; staying in WaitingForDot");
+                    } else {
+                        if (played) fsm.on_speaking_finished(now_ms());
+                        else fsm.reset_to_idle();
+                        hw.set_led(hardware::LedState::Off);
+                        should_trigger_listening = played && !stop_requested.load() && !hw.is_muted() &&
+                                                   speech_queue.size() == 0 && fsm.is_in_follow_up();
+                    }
                 }
                 if (should_trigger_listening) {
                     if (hw.trigger_listening()) {
@@ -270,6 +284,36 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
             while (const auto request = post_queue.pop_wait()) {
                 if (stop_requested.load()) break;
                 try {
+                    if (request->needs_task_prompt) {
+                        const std::string phrase = "Что передать Доту?";
+                        auto cached = handoff_wav_cache.find(phrase);
+                        if (cached == handoff_wav_cache.end()) {
+                            auto tts = proxy.synthesize_tts(phrase, "shitova.gpu", 8000);
+                            if (tts.ok) {
+                                cached = handoff_wav_cache.emplace(phrase, std::move(tts.wav_bytes)).first;
+                            }
+                        }
+                        std::string_view prompt_wav = chime;
+                        if (cached != handoff_wav_cache.end() && !cached->second.empty()) {
+                            prompt_wav = cached->second;
+                        }
+                        if (!prompt_wav.empty() && !hw.play_wav(prompt_wav)) {
+                            logger.warn("tandem", "bare Dot task prompt playback failed");
+                        }
+                        {
+                            std::lock_guard lock(fsm_mutex);
+                            hw.set_led(hardware::LedState::Off);
+                            fsm.on_awaiting_dot_task(now_ms());
+                        }
+                        if (!stop_requested.load() && !hw.is_muted()) {
+                            if (hw.trigger_listening()) {
+                                logger.info("tandem", "Prompted for bare Dot task and triggered listening");
+                            } else {
+                                logger.warn("tandem", "Failed to trigger bare Dot task listening");
+                            }
+                        }
+                        continue;
+                    }
                     {
                         std::lock_guard lock(fsm_mutex);
                         fsm.on_tick(now_ms());

@@ -61,6 +61,62 @@ void strips_markdown_and_decodes_entities() {
             "empty and formatting-only messages must clean to empty");
 }
 
+void strips_wait_marker_and_detects_interim_statuses() {
+    require(clean_for_speech("Проверяю выдачу [wait]") == "Проверяю выдачу",
+            "wait marker must never reach TTS");
+    require(clean_for_speech(" [WAIT]\tГотовлю [WaIt]\n ответ [wait] ") == "Готовлю ответ",
+            "all case-insensitive wait markers must be stripped and whitespace collapsed");
+    require(is_interim_status("Секунду."), "short hold-on stub must be interim");
+    require(is_interim_status("Да, расскажу здесь. Уже посмотрел выдачу по Android, сейчас сверю, где ещё можно откликнуться."),
+            "continuation promise within a longer reply must be interim");
+    require(is_interim_status("Всё окей, но я сейчас перепроверю."),
+            "promise to recheck must be interim");
+    require(is_interim_status("Готовлю ответ [WAIT]"), "explicit uppercase wait marker must be interim");
+    require(!is_interim_status("В Москве плюс пять, без осадков."), "normal weather answer must not be interim");
+    require(!is_interim_status("В зимней сессии осталось два экзамена"), "normal answer must not be interim");
+    require(!is_interim_status("Сейчас в Москве плюс пять") && !is_interim_status("") &&
+                !is_interim_status("..."), "stubs must match the whole nonempty phrase");
+    require(is_interim_status(" «ОДНУ — СЕКУНДУ…» ") && is_interim_status("СЕЙЧАС СВЕРЮ, ВСЁ ЛИ ГОТОВО"),
+            "Cyrillic uppercase and Unicode punctuation must normalize");
+    for (const auto stub : {"секунду", "секундочку", "минуту", "минутку", "одну секунду",
+                            "одну минуту", "подожди", "подождите", "сейчас", "момент",
+                            "проверяю", "смотрю", "ищу"}) {
+        require(is_interim_status(stub), "each specified hold-on stub must be interim");
+    }
+    for (const auto promise : {"сейчас проверю", "сейчас перепроверю", "сейчас сверю", "сейчас посмотрю",
+                               "сейчас уточню", "сейчас найду", "сейчас гляну", "вернусь с ответом",
+                               "пришлю результат", "уже проверяю", "уже смотрю"}) {
+        require(is_interim_status(promise), "each continuation-promise stem must be interim");
+    }
+}
+
+void marks_interim_segments_before_cleaning() {
+    ResponseAssembler assembler("C_TARGET", "B_DOT");
+    const auto interim = assembler.on_event(message("1", "Готовлю ответ [WaIt]"));
+    require(interim && interim->is_interim && interim->text == "Готовлю ответ" && !interim->is_delta,
+            "raw wait marker must set interim flag before speech cleaning strips it");
+    const auto heuristic = assembler.on_event(message("2", "Секунду."));
+    require(heuristic && heuristic->is_interim, "Russian heuristic must set segment interim flag");
+    const auto final = assembler.on_event(message("3", "В Москве плюс пять, без осадков."));
+    require(final && !final->is_interim, "normal reply must not be marked interim");
+
+    auto edit = message("edit", "Проверяю источники [WAIT]");
+    edit.subtype = "message_changed";
+    edit.inner_ts = "4";
+    const auto untracked = assembler.on_event(edit);
+    require(untracked && untracked->is_interim && !untracked->is_delta && untracked->text == "Проверяю источники",
+            "untracked edits must retain raw interim status and strip wait marker");
+    edit.text = "Проверяю источники. Сейчас уточню [wait]";
+    const auto delta = assembler.on_event(edit);
+    require(delta && delta->is_interim && delta->is_delta && delta->text == ". Сейчас уточню",
+            "appended interim delta must retain its flag without speaking the wait marker");
+    edit.inner_ts = "3";
+    edit.text = "В Москве плюс пять, без осадков. Ветер слабый.";
+    const auto final_delta = assembler.on_event(edit);
+    require(final_delta && final_delta->is_delta && !final_delta->is_interim && final_delta->text == "Ветер слабый.",
+            "normal appended answer must not be marked interim");
+}
+
 void enforces_channel_and_dot_bot_id_allowlist() {
     ResponseAssembler assembler("C_TARGET", "B_DOT");
     auto event = message();
@@ -530,6 +586,8 @@ int main() {
     const Test tests[] = {
         {"TextCleaner.ExtractsSlackLinkLabelsAndDropsBareUrls", extracts_slack_link_labels_and_drops_bare_urls},
         {"TextCleaner.StripsMarkdownAndDecodesEntities", strips_markdown_and_decodes_entities},
+        {"TextCleaner.StripsWaitMarkerAndDetectsInterimStatuses", strips_wait_marker_and_detects_interim_statuses},
+        {"ResponseAssembler.MarksInterimSegmentsBeforeCleaning", marks_interim_segments_before_cleaning},
         {"ResponseAssembler.EnforcesChannelAndDotBotIdAllowlist", enforces_channel_and_dot_bot_id_allowlist},
         {"ResponseAssembler.EmitsCompleteMessagesImmediatelyAndTracksMultiMessageThread", emits_complete_messages_immediately_and_tracks_multi_message_thread},
         {"ResponseAssembler.EmitsOnlyAppendedDeltaOnMessageChanged", emits_only_appended_delta_on_message_changed},

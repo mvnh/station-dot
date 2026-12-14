@@ -512,6 +512,7 @@ struct UniproxyProxy::Impl {
     bool suppress_dot_responses;
     BusyCheck is_busy;
     FollowUpCheck is_in_follow_up;
+    AwaitingDotCheck is_awaiting_dot;
     std::atomic<bool> stopped{false};
     std::mutex listener_mutex;
     int listener = -1;
@@ -532,10 +533,11 @@ struct UniproxyProxy::Impl {
 
     Impl(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
          UpstreamDialer dialer, UtteranceCallback on_utterance, bool suppress_dot_responses, BusyCheck is_busy,
-         FollowUpCheck is_in_follow_up)
+         FollowUpCheck is_in_follow_up, AwaitingDotCheck is_awaiting_dot)
         : listen_port(listen_port), router(router), logger(logger), dialer(std::move(dialer)),
           on_utterance(std::move(on_utterance)), suppress_dot_responses(suppress_dot_responses),
-          is_busy(std::move(is_busy)), is_in_follow_up(std::move(is_in_follow_up)) {}
+          is_busy(std::move(is_busy)), is_in_follow_up(std::move(is_in_follow_up)),
+          is_awaiting_dot(std::move(is_awaiting_dot)) {}
 
     ~Impl() { if (listener >= 0) ::close(listener); }
 
@@ -714,8 +716,9 @@ struct UniproxyProxy::Impl {
                         tracker.suppress_ref(info->ref_message_id, now_ms, 5000);
                         return false; // maind still needs ASR.Result to leave listening cleanly.
                     }
-                    const bool follow_up = is_in_follow_up && is_in_follow_up();
-                    const auto decision = router.route(*info->final_asr_utterance, follow_up);
+                    const bool in_follow_up = is_in_follow_up && is_in_follow_up();
+                    const bool awaiting_dot = is_awaiting_dot && is_awaiting_dot();
+                    const auto decision = router.route(*info->final_asr_utterance, in_follow_up, awaiting_dot);
                     logger.info("proxy", std::string("route=") + (decision.target == RouteTarget::Dot ? "Dot" : "Alice") +
                                 " utterance=" + *info->final_asr_utterance + " forwarded_text=" + decision.forwarded_text +
                                 " reason=" + decision.reason);
@@ -814,10 +817,11 @@ struct UniproxyProxy::Impl {
 
 UniproxyProxy::UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
                              UpstreamDialer upstream_dialer, UtteranceCallback on_utterance,
-                             bool suppress_dot_responses, BusyCheck is_busy, FollowUpCheck is_in_follow_up)
+                             bool suppress_dot_responses, BusyCheck is_busy, FollowUpCheck is_in_follow_up,
+                             AwaitingDotCheck is_awaiting_dot)
     : impl_(std::make_unique<Impl>(listen_port, router, logger, std::move(upstream_dialer),
                                    std::move(on_utterance), suppress_dot_responses, std::move(is_busy),
-                                   std::move(is_in_follow_up))) {}
+                                   std::move(is_in_follow_up), std::move(is_awaiting_dot))) {}
 
 UniproxyProxy::~UniproxyProxy() { stop(); }
 
