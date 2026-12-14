@@ -69,8 +69,12 @@ add_library(dot_station_router STATIC
 target_link_libraries(dot_station_router PUBLIC dot_station_core PRIVATE nlohmann_json::nlohmann_json mbedtls)
 target_compile_options(dot_station_router PRIVATE -Wall -Wextra -Wpedantic)
 
+add_library(dot_station_notification STATIC src/notification/queue.cpp)
+target_link_libraries(dot_station_notification PUBLIC dot_station_core PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(dot_station_notification PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(dot-station src/main.cpp)
-target_link_libraries(dot-station PRIVATE dot_station_conversation dot_station_voice dot_station_router)
+target_link_libraries(dot-station PRIVATE dot_station_conversation dot_station_voice dot_station_router dot_station_notification)
 
 if(DOT_STATION_BUILD_TESTS)
     enable_testing()
@@ -86,6 +90,9 @@ if(DOT_STATION_BUILD_TESTS)
     add_executable(conversation_test tests/conversation_test.cpp)
     target_link_libraries(conversation_test PRIVATE dot_station_conversation)
     add_test(NAME conversation_test COMMAND conversation_test)
+    add_executable(notification_test tests/notification_test.cpp)
+    target_link_libraries(notification_test PRIVATE dot_station_notification)
+    add_test(NAME notification_test COMMAND notification_test)
     add_executable(router_test tests/router_test.cpp)
     target_link_libraries(router_test PRIVATE dot_station_router nlohmann_json::nlohmann_json)
     target_compile_definitions(router_test PRIVATE DOT_STATION_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

@@ -22,6 +22,7 @@ public:
 
     AuthTestResult auth_test();
     PostMessageResult post_message(std::string_view text, std::string_view thread_ts = {});
+    HistoryResult fetch_history(std::string_view oldest_ts, int limit = 20);
     void run_socket_loop(const SegmentCallback& on_segment,
                          const std::atomic<bool>& stop_requested);
 

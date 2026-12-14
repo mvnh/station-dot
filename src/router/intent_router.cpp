@@ -40,7 +40,9 @@ RouteDecision classified_decision(std::string_view trimmed, ClassifierResult res
         if (is_bare_dot_invocation(trimmed)) {
             return {RouteTarget::Dot, RouteSource::ExplicitDotRule, "", "bare dot invocation", true};
         }
-        return {RouteTarget::Dot, RouteSource::ExplicitDotRule, std::string(trimmed), std::move(result.reason), false};
+        auto forwarded_text = strip_explicit_dot_wrapper(trimmed);
+        if (forwarded_text.empty()) forwarded_text = std::string(trimmed);
+        return {RouteTarget::Dot, RouteSource::ExplicitDotRule, std::move(forwarded_text), std::move(result.reason), false};
     }
     return {result.target, RouteSource::Classifier, std::string(trimmed), std::move(result.reason), false};
 }
@@ -50,9 +52,37 @@ RouteDecision classified_decision(std::string_view trimmed, ClassifierResult res
 IntentRouter::IntentRouter(IRouteClassifier* classifier, int classifier_timeout_ms)
     : classifier_(classifier), classifier_timeout_ms_(std::clamp(classifier_timeout_ms, 50, 800)) {}
 
-RouteDecision IntentRouter::route(std::string_view utterance, bool in_follow_up, bool awaiting_dot) const {
+RouteDecision IntentRouter::route(std::string_view utterance, bool in_follow_up, bool awaiting_dot,
+                                  bool has_unread) const {
     const auto trimmed = trim(utterance);
     if (trimmed.empty()) return {RouteTarget::Alice, RouteSource::FailOpenDefault, "", "empty utterance", false};
+
+    if (has_unread && !in_follow_up && !awaiting_dot) {
+        const auto normalized = normalize_rule_text(trimmed);
+        constexpr std::array<std::string_view, 5> clear_phrases{
+            "очисти уведомления", "удали уведомления", "сбрось уведомления", "пропусти уведомления", "убери уведомления"
+        };
+        if (std::any_of(clear_phrases.begin(), clear_phrases.end(), [&](auto phrase) {
+                return starts_phrase(normalized, phrase);
+            })) {
+            return {RouteTarget::Dot, RouteSource::ExplicitDotRule, "", "clear notifications", false, false, true};
+        }
+        constexpr std::array<std::string_view, 10> read_phrases{
+            "слушаю", "да дот", "давай послушаем", "что случилось", "че случилось", "чего случилось",
+            "что там", "что нового", "прочитай", "озвучь"
+        };
+        constexpr std::array<std::string_view, 6> read_substrings{
+            "прочитай уведомлен", "какие уведомлен", "что написал дот", "что прислал дот",
+            "что пришло от дота", "уведомления от дота"
+        };
+        if (normalized == "да" || std::any_of(read_phrases.begin(), read_phrases.end(), [&](auto phrase) {
+                return starts_phrase(normalized, phrase);
+            }) || std::any_of(read_substrings.begin(), read_substrings.end(), [&](auto phrase) {
+                return normalized.find(phrase) != std::string::npos;
+            })) {
+            return {RouteTarget::Dot, RouteSource::ExplicitDotRule, "", "read notifications", false, true, false};
+        }
+    }
 
     const auto classify = [&] {
         try { return classifier_->classify(trimmed, classifier_timeout_ms_); }
@@ -66,7 +96,8 @@ RouteDecision IntentRouter::route(std::string_view utterance, bool in_follow_up,
         if (std::any_of(cancellations.begin(), cancellations.end(), [&](auto phrase) {
                 return starts_phrase(normalized, phrase);
             })) {
-            return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, std::string(trimmed), "awaiting dot cancelled", false};
+            return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, "", "awaiting dot cancelled",
+                    false, false, false, true};
         }
         return {RouteTarget::Dot, RouteSource::ExplicitDotRule, std::string(trimmed), "awaiting dot task", false};
     }
@@ -96,13 +127,14 @@ RouteDecision IntentRouter::route(std::string_view utterance, bool in_follow_up,
             return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, std::string(trimmed), "household fast-path", false};
         }
         // tokenize_for_ml folds both «всё» and «все» to «все».
-        constexpr std::array<std::string_view, 7> exit_phrases{
-            "спасибо", "благодарю", "все", "пока", "отбой", "не надо", "достаточно"
+        constexpr std::array<std::string_view, 9> exit_phrases{
+            "спасибо", "благодарю", "все", "пока", "бывай", "отбой", "не надо", "достаточно", "хватит"
         };
         if (std::any_of(exit_phrases.begin(), exit_phrases.end(), [&](auto phrase) {
                 return starts_phrase(normalized, phrase);
             })) {
-            return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, std::string(trimmed), "follow-up exit", false};
+            return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, "", "follow-up exit",
+                    false, false, false, true};
         }
         return {RouteTarget::Dot, RouteSource::FollowUpContinuation, std::string(trimmed), "follow-up window", false};
     }

@@ -114,6 +114,34 @@ AuthTestResult parse_auth_test_response(std::string_view json_text) {
     return {true, string_field(json, "bot_id"), string_field(json, "user_id"), {}};
 }
 
+std::string build_history_body(std::string_view channel_id, std::string_view oldest_ts, int limit) {
+    return Json{{"channel", channel_id}, {"oldest", oldest_ts}, {"inclusive", false}, {"limit", limit}}.dump();
+}
+
+HistoryResult parse_history_response(std::string_view json_text, std::string_view channel_id,
+                                      std::string_view oldest_ts) {
+    const auto json = Json::parse(json_text, nullptr, false);
+    if (!response_ok(json)) return {false, {}, response_error(json)};
+    const auto messages = json.find("messages");
+    if (messages == json.end() || !messages->is_array()) return {false, {}, response_error(json)};
+    HistoryResult result{true, {}, {}};
+    for (const auto& value : *messages) {
+        if (!value.is_object()) continue;
+        SlackMessageEvent message;
+        message.channel = channel_id;
+        message.ts = string_field(value, "ts");
+        if (!oldest_ts.empty() && message.ts == oldest_ts) continue;
+        message.text = string_field(value, "text");
+        message.bot_id = string_field(value, "bot_id");
+        message.user = string_field(value, "user");
+        message.subtype = string_field(value, "subtype");
+        message.thread_ts = string_field(value, "thread_ts");
+        result.messages.push_back(std::move(message));
+    }
+    std::reverse(result.messages.begin(), result.messages.end());
+    return result;
+}
+
 int compute_backoff_ms(int attempt, int jitter_percent, int base_ms, int max_ms) {
     const auto exponential = static_cast<std::int64_t>(base_ms) * (std::int64_t{1} << std::clamp(attempt, 0, 16));
     const auto capped = std::min(exponential, static_cast<std::int64_t>(max_ms));

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible stdlib-only, three-class hashed logistic router.
+"""Reproducible stdlib-only hashed logistic router.
 
 Run from any directory; paths are relative to this file. Topic-family groups
 are shuffled with a fixed seed before the 70/15/15 split. Rare group label

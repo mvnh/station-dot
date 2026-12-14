@@ -6,6 +6,7 @@
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "hardware/ihardware.hpp"
+#include "notification/queue.hpp"
 #include "router/http_route_classifier.hpp"
 #include "router/hashed_ml_classifier.hpp"
 #include "router/uniproxy_proxy.hpp"
@@ -53,6 +54,7 @@ struct DotPostRequest {
     std::string text;
     dot_station::router::RouteSource source = dot_station::router::RouteSource::Classifier;
     bool needs_task_prompt = false;
+    bool proactive_alert = false;
 };
 
 class PostQueue {
@@ -67,13 +69,18 @@ public:
         ready_.notify_one();
     }
 
-    std::optional<DotPostRequest> pop_wait() {
+    std::optional<DotPostRequest> pop_wait_for(int timeout_ms) {
         std::unique_lock lock(mutex_);
-        ready_.wait(lock, [&] { return closed_ || !requests_.empty(); });
-        if (requests_.empty()) return std::nullopt;
+        ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return closed_ || !requests_.empty(); });
+        if (closed_ || requests_.empty()) return std::nullopt;
         auto request = std::move(requests_.front());
         requests_.pop_front();
         return request;
+    }
+
+    bool is_closed() const {
+        std::lock_guard lock(mutex_);
+        return closed_;
     }
 
     void close() {
@@ -86,7 +93,7 @@ public:
     }
 
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable ready_;
     std::deque<DotPostRequest> requests_;
     bool closed_ = false;
@@ -160,7 +167,13 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
     }
     conversation::DialogFSM fsm;
     std::mutex fsm_mutex;
-    conversation::SpeechQueue speech_queue;
+    std::atomic<std::int64_t> last_alice_activity_ms{0};
+    bool unread_led_active = false; // Protected by fsm_mutex once workers start.
+    notification::Queue notifications(cfg.state_dir + "/notifications.json");
+    std::mutex notif_mutex;
+    const auto chime = read_notification_chime();
+    // A full notification queue must fit without dropping the oldest speech segments.
+    conversation::SpeechQueue speech_queue(64);
     PostQueue post_queue;
     std::thread speech_thread;
     std::thread post_thread;
@@ -179,16 +192,48 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
 #else
     ConsoleHardware hw(logger);
 #endif
+    // Call under fsm_mutex while workers are running. Amber always yields to Alice and Dot.
+    const auto set_led = [&](hardware::LedState state) {
+        if (state == hardware::LedState::Unread &&
+            (fsm.state() != conversation::DialogState::Idle ||
+             now_ms() - last_alice_activity_ms.load() < 6000)) {
+            state = hardware::LedState::Off;
+        }
+        hw.set_led(state);
+        unread_led_active = state == hardware::LedState::Unread;
+    };
     router::UniproxyProxy proxy(static_cast<std::uint16_t>(cfg.uniproxy_proxy_port), intent_router, logger,
                                 std::move(dialer), [&](const router::RouteDecision& decision) {
-        if (decision.target == router::RouteTarget::Dot && decision.needs_task_prompt) {
+        if (decision.read_notifications) {
+            auto items = [&] {
+                std::lock_guard lock(notif_mutex);
+                return notifications.drain_all();
+            }();
+            // Queue the complete batch before the worker can finish its first item.
+            std::lock_guard lock(fsm_mutex);
+            for (const auto& item : items) {
+                speech_queue.push(bridge::SpokenSegment{item.channel, item.ts,
+                    item.thread_ts.empty() ? item.ts : item.thread_ts, item.text, false, false});
+            }
+        } else if (decision.clear_notifications) {
+            {
+                std::lock_guard lock(notif_mutex);
+                notifications.clear();
+            }
+            {
+                std::lock_guard lock(fsm_mutex);
+                if (fsm.state() == conversation::DialogState::Idle) set_led(hardware::LedState::Off);
+            }
+            logger.info("notify", "Cleared unread notifications");
+        } else if (decision.target == router::RouteTarget::Dot && decision.needs_task_prompt) {
             post_queue.push(DotPostRequest{"", decision.source, true});
         } else if (decision.target == router::RouteTarget::Dot && !decision.forwarded_text.empty()) {
             post_queue.push(DotPostRequest{decision.forwarded_text, decision.source, false});
-        } else if (decision.target == router::RouteTarget::Alice &&
-                   (decision.reason == "follow-up exit" || decision.reason == "awaiting dot cancelled")) {
+        } else if (decision.silent_close) {
             std::lock_guard lock(fsm_mutex);
             fsm.reset_to_idle();
+            std::lock_guard notif_lock(notif_mutex);
+            set_led(notifications.empty() ? hardware::LedState::Off : hardware::LedState::Unread);
         }
     }, /*suppress_dot_responses=*/true, [&] {
         std::lock_guard lock(fsm_mutex);
@@ -196,7 +241,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
         fsm.on_tick(now_ms());
         if (before == conversation::DialogState::WaitingForDot &&
             fsm.state() == conversation::DialogState::Idle) {
-            hw.set_led(hardware::LedState::Off);
+            set_led(hardware::LedState::Off);
         }
         return fsm.is_busy_with_dot();
     }, [&] {
@@ -207,17 +252,50 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
         std::lock_guard lock(fsm_mutex);
         fsm.on_tick(now_ms());
         return fsm.is_awaiting_dot();
+    }, [&] {
+        std::lock_guard lock(notif_mutex);
+        return !notifications.empty();
+    }, [&] {
+        last_alice_activity_ms.store(now_ms());
+        std::lock_guard lock(fsm_mutex);
+        if (fsm.state() == conversation::DialogState::Idle && unread_led_active) {
+            set_led(hardware::LedState::Off);
+        }
     });
-    hw.set_led(hardware::LedState::Off);
+    set_led(hardware::LedState::Off);
     int exit_code = 0;
     try {
+        notifications.load();
+        const auto auth = client.auth_test();
+        if (auth.ok) {
+            logger.info("slack", "Authenticated bot_id=" + auth.bot_id + " user_id=" + auth.user_id);
+            const std::string cursor(notifications.last_seen_ts());
+            if (!cursor.empty()) {
+                const auto history = client.fetch_history(cursor);
+                if (history.ok) {
+                    bridge::ResponseAssembler assembler(cfg.channel_id, cfg.dot_bot_id);
+                    for (const auto& message : history.messages) {
+                        if (const auto segment = assembler.on_event(message)) {
+                            notifications.enqueue(notification::NotificationItem{"", segment->channel,
+                                segment->message_ts, segment->thread_ts, segment->text, now_ms()});
+                        }
+                    }
+                }
+            }
+        } else {
+            logger.warn("slack", "auth.test failed: " + auth.error);
+        }
+        if (!notifications.empty()) {
+            set_led(hardware::LedState::Unread);
+            logger.info("notify", "Unread notifications pending count=" + std::to_string(notifications.size()));
+        }
         speech_thread = std::thread([&] {
             while (const auto segment = speech_queue.pop_wait()) {
                 {
                     std::lock_guard lock(fsm_mutex);
                     fsm.on_tick(now_ms());
                     if (stop_requested.load() || !fsm.on_dot_segment(*segment)) continue;
-                    hw.set_led(hardware::LedState::Speaking);
+                    set_led(hardware::LedState::Speaking);
                 }
                 auto tts = proxy.synthesize_tts(segment->text, cfg.tts_voice);
                 if (!tts.ok && cfg.tts_voice != "shitova.gpu" && tts.error.find("System.") != std::string::npos) {
@@ -236,7 +314,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                     if (!tts.ok) {
                         logger.warn("speech", "TTS failed: " + tts.error);
                         fsm.on_error();
-                        hw.set_led(hardware::LedState::Error);
+                        set_led(hardware::LedState::Error);
                     }
                 }
                 const bool played = should_play && hw.play_wav(tts.wav_bytes);
@@ -245,14 +323,16 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                     std::lock_guard lock(fsm_mutex);
                     if (played && segment->is_interim) {
                         fsm.on_waiting_for_dot(now_ms());
-                        hw.set_led(hardware::LedState::WaitingForDot);
+                        set_led(hardware::LedState::WaitingForDot);
                         logger.info("tandem", "Interim Dot status spoken; staying in WaitingForDot");
                     } else {
                         if (played) fsm.on_speaking_finished(now_ms());
                         else fsm.reset_to_idle();
-                        hw.set_led(hardware::LedState::Off);
                         should_trigger_listening = played && !stop_requested.load() && !hw.is_muted() &&
                                                    speech_queue.size() == 0 && fsm.is_in_follow_up();
+                        std::lock_guard notif_lock(notif_mutex);
+                        set_led(!should_trigger_listening && !notifications.empty()
+                                       ? hardware::LedState::Unread : hardware::LedState::Off);
                     }
                 }
                 if (should_trigger_listening) {
@@ -265,25 +345,70 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
             }
         });
         post_thread = std::thread([&] {
-            const auto chime = read_notification_chime();
             conversation::HandoffPhraseSelector handoff_phrases;
             std::unordered_map<std::string, std::string> handoff_wav_cache;
             const auto posting_failed = [&] {
                 {
                     std::lock_guard lock(fsm_mutex);
                     fsm.on_error();
-                    hw.set_led(hardware::LedState::Error);
+                    set_led(hardware::LedState::Error);
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 std::lock_guard lock(fsm_mutex);
                 if (fsm.state() == conversation::DialogState::Error) {
                     fsm.reset_to_idle();
-                    hw.set_led(hardware::LedState::Off);
+                    set_led(hardware::LedState::Off);
                 }
             };
-            while (const auto request = post_queue.pop_wait()) {
+            while (true) {
+                const auto request = post_queue.pop_wait_for(500);
                 if (stop_requested.load()) break;
+                if (!request) {
+                    if (post_queue.is_closed()) break;
+                    std::lock_guard lock(fsm_mutex);
+                    std::lock_guard notif_lock(notif_mutex);
+                    if (fsm.state() == conversation::DialogState::Idle && !notifications.empty() &&
+                        !unread_led_active && now_ms() - last_alice_activity_ms.load() >= 6000) {
+                        set_led(hardware::LedState::Unread);
+                    }
+                    continue;
+                }
                 try {
+                    if (request->proactive_alert) {
+                        if (!stop_requested.load() && !hw.is_muted()) {
+                            if (!chime.empty()) hw.play_wav(chime);
+                            bool should_trigger_listening = false;
+                            {
+                                std::lock_guard lock(fsm_mutex);
+                                std::lock_guard notif_lock(notif_mutex);
+                                should_trigger_listening = fsm.state() == conversation::DialogState::Idle &&
+                                                           !notifications.empty();
+                                if (should_trigger_listening) set_led(hardware::LedState::Off);
+                            }
+                            if (should_trigger_listening) {
+                                hw.trigger_listening();
+                                logger.info("notify", "Triggered wake-wordless listening for proactive notification");
+                                for (int step = 0; step < 50; ++step) {
+                                    if (stop_requested.load()) break;
+                                    {
+                                        std::lock_guard lock(fsm_mutex);
+                                        std::lock_guard notif_lock(notif_mutex);
+                                        if (fsm.state() != conversation::DialogState::Idle || notifications.empty()) break;
+                                    }
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                }
+                            }
+                        }
+                        // Muted alerts and unanswered listening windows both leave a silent amber indicator.
+                        if (!stop_requested.load()) {
+                            std::lock_guard lock(fsm_mutex);
+                            std::lock_guard notif_lock(notif_mutex);
+                            if (fsm.state() == conversation::DialogState::Idle && !notifications.empty()) {
+                                set_led(hardware::LedState::Unread);
+                            }
+                        }
+                        continue;
+                    }
                     if (request->needs_task_prompt) {
                         const std::string phrase = "Что передать Доту?";
                         auto cached = handoff_wav_cache.find(phrase);
@@ -302,7 +427,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                         }
                         {
                             std::lock_guard lock(fsm_mutex);
-                            hw.set_led(hardware::LedState::Off);
+                            set_led(hardware::LedState::Off);
                             fsm.on_awaiting_dot_task(now_ms());
                         }
                         if (!stop_requested.load() && !hw.is_muted()) {
@@ -318,7 +443,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                         std::lock_guard lock(fsm_mutex);
                         fsm.on_tick(now_ms());
                         fsm.on_waiting_for_dot(now_ms());
-                        hw.set_led(hardware::LedState::WaitingForDot);
+                        set_led(hardware::LedState::WaitingForDot);
                     }
                     // Explicit Dot requests and follow-up continuations use only the soft chime.
                     std::string_view feedback_wav = chime;
@@ -349,7 +474,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                         logger.info("tandem", "Posted to Slack ts=" + posted.ts);
                         std::lock_guard lock(fsm_mutex);
                         fsm.on_speech_posted(posted.ts, now_ms());
-                        hw.set_led(hardware::LedState::WaitingForDot);
+                        set_led(hardware::LedState::WaitingForDot);
                     } else {
                         logger.warn("tandem", "Slack post failed: " + posted.error);
                         posting_failed();
@@ -373,7 +498,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                     hw.stop_playback();
                 }
                 if (action != conversation::TapAction::None) {
-                    hw.set_led(conversation::led_for_state(fsm.state()));
+                    set_led(conversation::led_for_state(fsm.state()));
                 }
             }, [&] {
                 std::lock_guard lock(fsm_mutex);
@@ -381,7 +506,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                 fsm.on_tick(now_ms());
                 if (before == conversation::DialogState::WaitingForDot &&
                     fsm.state() == conversation::DialogState::Idle) {
-                    hw.set_led(hardware::LedState::Off);
+                    set_led(hardware::LedState::Off);
                 }
                 return stop_requested.load();
             });
@@ -402,17 +527,43 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
         } else {
             logger.warn("tandem", "proxy unavailable; continuing Slack-only runtime");
         }
-        const auto auth = client.auth_test();
-        if (auth.ok) {
-            logger.info("slack", "Authenticated bot_id=" + auth.bot_id + " user_id=" + auth.user_id);
-        } else {
-            logger.warn("slack", "auth.test failed: " + auth.error);
-        }
         client.run_socket_loop([&](const bridge::SpokenSegment& segment) {
-            logger.info("slack", "Queued segment thread=" + segment.thread_ts +
-                        " delta=" + (segment.is_delta ? "1" : "0") +
-                        " bytes=" + std::to_string(segment.text.size()));
-            speech_queue.push(segment);
+            bool is_dialog_reply = false;
+            {
+                std::lock_guard lock(fsm_mutex);
+                fsm.on_tick(now_ms());
+                const auto st = fsm.state();
+                const auto active_thread = fsm.active_thread_ts();
+                is_dialog_reply =
+                    st == conversation::DialogState::WaitingForDot ||
+                    st == conversation::DialogState::Speaking ||
+                    (st == conversation::DialogState::FollowUpWindow && !active_thread.empty() &&
+                     (segment.thread_ts == active_thread || segment.message_ts == active_thread));
+            }
+            if (is_dialog_reply) {
+                {
+                    std::lock_guard lock(notif_mutex);
+                    notifications.advance_last_seen_ts(segment.message_ts);
+                }
+                logger.info("slack", "Queued segment thread=" + segment.thread_ts +
+                            " delta=" + (segment.is_delta ? "1" : "0") +
+                            " bytes=" + std::to_string(segment.text.size()));
+                speech_queue.push(segment);
+            } else {
+                bool enqueued = false;
+                std::size_t unread = 0;
+                {
+                    std::lock_guard lock(notif_mutex);
+                    enqueued = notifications.enqueue(notification::NotificationItem{"", segment.channel,
+                        segment.message_ts, segment.thread_ts, segment.text, now_ms()});
+                    unread = notifications.size();
+                }
+                if (enqueued) {
+                    logger.info("notify", "Queued proactive notification ts=" + segment.message_ts +
+                                " unread=" + std::to_string(unread));
+                    post_queue.push(DotPostRequest{"", router::RouteSource::Classifier, false, /*proactive_alert=*/true});
+                }
+            }
         }, stop_requested);
     } catch (const std::exception& error) {
         logger.error("runtime", error.what());
@@ -429,7 +580,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
 #ifdef __linux__
     if (input_thread.joinable()) input_thread.join();
 #endif
-    hw.set_led(hardware::LedState::Off);
+    set_led(hardware::LedState::Off);
     return exit_code;
 }
 

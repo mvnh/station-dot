@@ -26,6 +26,7 @@ struct MlClassification {
 std::vector<std::string> tokenize_for_ml(std::string_view utterance);
 std::vector<SparseFeature> extract_ml_features(std::string_view utterance);
 bool is_bare_dot_invocation(std::string_view utterance);
+std::string strip_explicit_dot_wrapper(std::string_view utterance);
 
 class HashedMlClassifier : public IRouteClassifier {
 public:

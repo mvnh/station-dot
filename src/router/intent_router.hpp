@@ -21,6 +21,9 @@ struct RouteDecision {
     std::string forwarded_text;
     std::string reason;
     bool needs_task_prompt = false;
+    bool read_notifications = false;
+    bool clear_notifications = false;
+    bool silent_close = false;
 };
 
 struct ClassifierResult {
@@ -40,7 +43,7 @@ class IntentRouter {
 public:
     explicit IntentRouter(IRouteClassifier* classifier = nullptr, int classifier_timeout_ms = 800);
     RouteDecision route(std::string_view utterance, bool in_follow_up = false,
-                        bool awaiting_dot = false) const;
+                        bool awaiting_dot = false, bool has_unread = false) const;
 
 private:
     IRouteClassifier* classifier_;

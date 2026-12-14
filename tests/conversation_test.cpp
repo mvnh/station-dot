@@ -85,6 +85,26 @@ void tracks_multi_message_thread_and_expires_follow_up_window() {
             "follow-up routing must require an active thread");
 }
 
+void binds_root_dot_message_to_its_own_thread() {
+    DialogFSM fsm;
+    fsm.on_speech_posted("previous-thread", 1000);
+    bridge::SpokenSegment segment;
+    segment.message_ts = "1700000001.000100";
+    segment.text = "Root Dot reply";
+    require(fsm.on_dot_segment(segment) && fsm.state() == DialogState::Speaking,
+            "root Dot message must start speaking");
+    require(fsm.active_thread_ts() == segment.message_ts,
+            "root Dot message must replace the active thread with its own timestamp");
+    fsm.on_speaking_finished(2000);
+    require(fsm.is_in_follow_up(), "root Dot message must establish follow-up routing");
+    fsm.on_speech_posted("follow-up-post", 3000);
+    require(fsm.active_thread_ts() == segment.message_ts,
+            "follow-up must post into the root Dot message's thread");
+    segment.thread_ts = "explicit-thread";
+    require(fsm.on_dot_segment(segment) && fsm.active_thread_ts() == segment.thread_ts,
+            "explicit thread timestamp must take precedence over the message timestamp");
+}
+
 void tracks_awaiting_dot_state_and_expires_on_timeout() {
     DialogFSM fsm;
     require(!fsm.is_awaiting_dot(), "idle must not await a Dot task");
@@ -285,6 +305,7 @@ int main() {
         {"HandoffPhraseSelector.RotatesThroughAllThreeRussianPhrases", rotates_through_all_three_russian_phrases},
         {"DialogFSM.MuteBlocksStartListeningButAllowsInterruptingSpeech", mute_blocks_start_listening_but_allows_interrupting_speech},
         {"DialogFSM.TracksMultiMessageThreadAndExpiresFollowUpWindow", tracks_multi_message_thread_and_expires_follow_up_window},
+        {"DialogFSM.BindsRootDotMessageToItsOwnThread", binds_root_dot_message_to_its_own_thread},
         {"DialogFSM.TracksAwaitingDotStateAndExpiresOnTimeout", tracks_awaiting_dot_state_and_expires_on_timeout},
         {"DialogFSM.PreservesRootThreadAcrossFollowUpTurnsAndClearsOnError", preserves_root_thread_across_follow_up_turns_and_clears_on_error},
         {"DialogFSM.BusyWithDotAndWaitingTimeoutFailsOpenToIdle", busy_with_dot_and_waiting_timeout_fails_open_to_idle},

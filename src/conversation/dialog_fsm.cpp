@@ -70,6 +70,7 @@ bool DialogFSM::on_dot_segment(const bridge::SpokenSegment& segment) {
     awaiting_dot_ = false;
     awaiting_dot_deadline_ms_ = 0;
     if (!segment.thread_ts.empty()) active_thread_ts_ = segment.thread_ts;
+    else if (!segment.message_ts.empty()) active_thread_ts_ = segment.message_ts;
     state_ = DialogState::Speaking;
     waiting_deadline_ms_ = 0;
     return true;

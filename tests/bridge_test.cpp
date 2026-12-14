@@ -354,6 +354,41 @@ void builds_ack_and_post_message_and_parses_web_api_responses() {
     }
 }
 
+void parses_conversations_history_chronologically() {
+    const std::string response = R"({"ok":true,"has_more":false,"messages":[
+        {"type":"message","ts":"1700000002.100000","text":"Готов результат","bot_id":"B_DOT","user":"U_DOT","thread_ts":"1700000000.000001"},
+        {"type":"message","ts":"1700000001.099999","text":"Первый ответ","bot_id":"B_DOT","subtype":null},
+        {"type":"message","ts":"1700000000.000001","text":"Запрос","user":"U_PERSON","subtype":"bot_message"}
+    ]})";
+    const auto result = parse_history_response(response, "C_TARGET");
+    require(result.ok && result.error.empty() && result.messages.size() == 3, "history must parse all messages");
+    require(result.messages[0].ts == "1700000000.000001" && result.messages[1].ts == "1700000001.099999" &&
+                result.messages[2].ts == "1700000002.100000", "history must reverse Slack order into chronological order");
+    const auto& newest = result.messages[2];
+    require(newest.channel == "C_TARGET" && newest.bot_id == "B_DOT" && newest.user == "U_DOT" &&
+                newest.thread_ts == "1700000000.000001" && newest.text == "Готов результат" &&
+                newest.subtype.empty() && newest.event_id.empty() && newest.inner_ts.empty(),
+            "history must extract message fields and use the requested channel");
+    require(result.messages[0].bot_id.empty() && result.messages[0].user == "U_PERSON" &&
+                result.messages[0].subtype == "bot_message" && result.messages[0].thread_ts.empty() &&
+                result.messages[1].subtype.empty(), "optional identity, thread, and null subtype fields must be supported");
+    const auto exclusive = parse_history_response(response, "C_TARGET", "1700000000.000001");
+    require(exclusive.ok && exclusive.messages.size() == 2 && exclusive.messages.front().ts == "1700000001.099999",
+            "history must defensively exclude the oldest boundary timestamp");
+    const auto denied = parse_history_response(R"({"ok":false,"error":"missing_scope"})", "C_TARGET");
+    require(!denied.ok && denied.messages.empty() && denied.error == "missing_scope", "history API errors must propagate");
+    for (const auto invalid : {"{bad", "[]", "null", R"({"ok":"true"})", R"({"ok":true})", R"({"ok":true,"messages":{}})"}) {
+        const auto failed = parse_history_response(invalid, "C_TARGET");
+        require(!failed.ok && !failed.error.empty() && failed.messages.empty(), "malformed history must fail cleanly");
+    }
+    require(parse_history_response(R"({"ok":true,"messages":[]})", "C_TARGET").ok, "empty history must succeed");
+    const auto body = nlohmann::json::parse(build_history_body("C_TARGET", "1700000000.000001"));
+    require(body == nlohmann::json{{"channel", "C_TARGET"}, {"oldest", "1700000000.000001"},
+                                  {"inclusive", false}, {"limit", 20}}, "history body must use an exclusive cursor and default limit");
+    require(nlohmann::json::parse(build_history_body("C_TARGET", "", 7))["limit"] == 7,
+            "history body must preserve the requested limit");
+}
+
 void computes_capped_exponential_backoff_with_jitter() {
     require(compute_backoff_ms(0, 0) == 1000, "initial backoff must be one second");
     require(compute_backoff_ms(3, 0) == 8000, "backoff must grow exponentially");
@@ -507,6 +542,37 @@ void posts_message_with_and_without_thread_ts() {
     require(!client.post_message("test").ok, "HTTP errors must not be treated as Slack success");
 }
 
+void fetches_history_with_bot_token_and_handles_errors() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    FakeSlackTransport transport;
+    transport.on_post = [] { return HttpResponse{200, R"({"ok":true,"messages":[
+        {"ts":"1700000002.000000","text":"second","bot_id":"B_DOT"},
+        {"ts":"1700000001.000000","text":"first","bot_id":"B_DOT"},
+        {"ts":"1700000000.000000","text":"boundary","bot_id":"B_DOT"}
+    ]})", {}}; };
+    SlackClient client(slack_config(), logger, transport);
+    const auto result = client.fetch_history("1700000000.000000", 7);
+    require(result.ok && result.messages.size() == 2 && result.messages.front().text == "first" &&
+                result.messages.back().text == "second", "client history must be chronological and exclude the cursor");
+    require(transport.posts.size() == 1 && transport.posts[0].url == "https://slack.com/api/conversations.history" &&
+                transport.posts[0].token == "xoxb-fake-bot", "history must target Web API with the bot token");
+    require(nlohmann::json::parse(transport.posts[0].body) == nlohmann::json{
+                {"channel", "C_TARGET"}, {"oldest", "1700000000.000000"}, {"inclusive", false}, {"limit", 7}},
+            "history request must pass channel, cursor, and limit");
+    require(client.fetch_history("").ok && nlohmann::json::parse(transport.posts.back().body)["limit"] == 20,
+            "client must support an empty cursor and default limit");
+    transport.on_post = [] { return HttpResponse{200, R"({"ok":false,"error":"missing_scope"})", {}}; };
+    require(client.fetch_history("").error == "missing_scope", "Slack history errors must propagate");
+    transport.on_post = [] { return HttpResponse{503, R"({"ok":true,"messages":[]})", {}}; };
+    const auto unavailable = client.fetch_history("");
+    require(!unavailable.ok && unavailable.error == "HTTP status 503", "HTTP failures must not parse as Slack success");
+    transport.on_post = [] { return HttpResponse{0, {}, "transport failed"}; };
+    require(client.fetch_history("").error == "transport failed", "history transport failures must propagate");
+    require(logs.str().find("xoxb-fake-bot") == std::string::npos && logs.str().find("xapp-fake-app") == std::string::npos,
+            "history client logs must never contain tokens");
+}
+
 void backs_off_on_connection_open_failure() {
     std::ostringstream logs;
     dot_station::core::Logger logger(logs);
@@ -596,9 +662,11 @@ int main() {
         {"SlackProtocol.ParsesHelloDisconnectAndMalformedJson", parses_hello_disconnect_and_malformed_json},
         {"SlackProtocol.ParsesEventsApiNormalAndMessageChangedAndFeedsAssembler", parses_events_api_normal_and_message_changed_and_feeds_assembler},
         {"SlackProtocol.BuildsAckAndPostMessageAndParsesWebApiResponses", builds_ack_and_post_message_and_parses_web_api_responses},
+        {"SlackProtocol.ParsesConversationsHistoryChronologically", parses_conversations_history_chronologically},
         {"SlackProtocol.ComputesCappedExponentialBackoffWithJitter", computes_capped_exponential_backoff_with_jitter},
         {"SlackClient.AcksEnvelopesRespondsToPingAndDispatchesSegments", acks_envelopes_responds_to_ping_and_dispatches_segments},
         {"SlackClient.PostsMessageWithAndWithoutThreadTs", posts_message_with_and_without_thread_ts},
+        {"SlackClient.FetchesHistoryWithBotTokenAndHandlesErrors", fetches_history_with_bot_token_and_handles_errors},
         {"SlackClient.BacksOffOnConnectionOpenFailure", backs_off_on_connection_open_failure},
         {"SlackClient.AuthenticatesWithBotTokenAndHandlesHttpErrors", authenticates_with_bot_token_and_handles_http_errors},
         {"SlackClient.RetainsDeduplicationAcrossReconnects", retains_deduplication_across_reconnects},

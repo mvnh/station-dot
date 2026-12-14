@@ -34,6 +34,13 @@ PostMessageResult SlackClient::post_message(std::string_view text, std::string_v
     return parse_post_message_response(response.body);
 }
 
+HistoryResult SlackClient::fetch_history(std::string_view oldest_ts, int limit) {
+    const auto response = transport_.post_json("https://slack.com/api/conversations.history", config_.slack_bot_token,
+                                             build_history_body(config_.channel_id, oldest_ts, limit));
+    if (!response.ok()) return {false, {}, http_error(response)};
+    return parse_history_response(response.body, config_.channel_id, oldest_ts);
+}
+
 void SlackClient::run_socket_loop(const SegmentCallback& on_segment,
                                    const std::atomic<bool>& stop_requested) {
     ResponseAssembler assembler(config_.channel_id, config_.dot_bot_id);

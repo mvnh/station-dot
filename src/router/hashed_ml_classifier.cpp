@@ -9,6 +9,30 @@
 namespace dot_station::router {
 namespace {
 
+constexpr std::array<std::string_view, 9> dot_addresses{
+    "дот", "дота", "доту", "дотом", "доте", "дотик", "дотику", "dot", "dota"
+};
+
+struct TokenSpan {
+    std::string normalized;
+    std::size_t byte_start;
+    std::size_t byte_end;
+};
+
+bool whitespace(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
+}
+
+bool separator(unsigned char c) {
+    return c == ',' || c == ':' || c == '-';
+}
+
+std::string_view trim_wrapper(std::string_view text, bool leading = false, bool trailing = false) {
+    while (!text.empty() && (whitespace(text.front()) || (leading && separator(text.front())))) text.remove_prefix(1);
+    while (!text.empty() && (whitespace(text.back()) || (trailing && separator(text.back())))) text.remove_suffix(1);
+    return text;
+}
+
 std::uint32_t feature_bucket(std::string_view feature) {
     std::uint64_t hash = 14695981039346656037ULL;
     for (const unsigned char byte : feature) {
@@ -23,12 +47,13 @@ float add_product(float score, float weight, float value) {
     return score + product;
 }
 
-} // namespace
-
-std::vector<std::string> tokenize_for_ml(std::string_view utterance) {
-    std::vector<std::string> tokens;
+std::vector<TokenSpan> tokenize_with_spans(std::string_view utterance) {
+    std::vector<TokenSpan> tokens;
     std::string word;
+    std::size_t byte_start = 0;
+    std::size_t byte_end = 0;
     for (std::size_t i = 0; i < utterance.size(); ++i) {
+        const auto point_start = i;
         auto code = static_cast<unsigned char>(utterance[i]);
         std::uint32_t point = code;
         if ((code == 0xd0 || code == 0xd1) && i + 1 < utterance.size()) {
@@ -42,16 +67,30 @@ std::vector<std::string> tokenize_for_ml(std::string_view utterance) {
         else if ((point >= 'A' && point <= 'Z') || (point >= 0x0410 && point <= 0x042f)) point += 0x20;
 
         if ((point >= 'a' && point <= 'z') || (point >= '0' && point <= '9')) {
+            if (word.empty()) byte_start = point_start;
             word.push_back(static_cast<char>(point));
+            byte_end = i + 1;
         } else if (point >= 0x0430 && point <= 0x044f) {
+            if (word.empty()) byte_start = point_start;
             word.push_back(static_cast<char>(0xc0 | (point >> 6)));
             word.push_back(static_cast<char>(0x80 | (point & 0x3f)));
+            byte_end = i + 1;
         } else if (!word.empty()) {
-            tokens.push_back(std::move(word));
+            tokens.push_back({std::move(word), byte_start, byte_end});
             word.clear();
         }
     }
-    if (!word.empty()) tokens.push_back(std::move(word));
+    if (!word.empty()) tokens.push_back({std::move(word), byte_start, byte_end});
+    return tokens;
+}
+
+} // namespace
+
+std::vector<std::string> tokenize_for_ml(std::string_view utterance) {
+    auto spans = tokenize_with_spans(utterance);
+    std::vector<std::string> tokens;
+    tokens.reserve(spans.size());
+    for (auto& span : spans) tokens.push_back(std::move(span.normalized));
     return tokens;
 }
 
@@ -88,9 +127,6 @@ std::vector<SparseFeature> extract_ml_features(std::string_view utterance) {
 }
 
 bool is_bare_dot_invocation(std::string_view utterance) {
-    constexpr std::array<std::string_view, 9> addresses{
-        "дот", "дота", "доту", "дотом", "доте", "дотик", "дотику", "dot", "dota"
-    };
     constexpr std::array<std::string_view, 24> vocabulary{
         "алиса", "эй", "слушай", "позови", "вызови", "попроси", "поручи", "передай", "соедини",
         "переключи", "спроси", "пожалуйста", "плиз", "ну", "же", "у", "к", "с", "на", "помощь",
@@ -98,10 +134,43 @@ bool is_bare_dot_invocation(std::string_view utterance) {
     };
     bool has_address = false;
     for (const auto& token : tokenize_for_ml(utterance)) {
-        if (std::find(addresses.begin(), addresses.end(), token) != addresses.end()) has_address = true;
+        if (std::find(dot_addresses.begin(), dot_addresses.end(), token) != dot_addresses.end()) has_address = true;
         else if (std::find(vocabulary.begin(), vocabulary.end(), token) == vocabulary.end()) return false;
     }
     return has_address;
+}
+
+std::string strip_explicit_dot_wrapper(std::string_view utterance) {
+    constexpr std::array<std::string_view, 19> connectors{
+        "и", "а", "поручи", "попроси", "скажи", "передай", "спроси", "чтобы", "чтоб", "пусть",
+        "пожалуйста", "плиз", "он", "ему", "его", "у", "него", "к", "нему"
+    };
+    constexpr std::array<std::string_view, 7> trailing_fillers{
+        "пожалуйста", "плиз", "у", "к", "с", "для", "от"
+    };
+    const auto tokens = tokenize_with_spans(utterance);
+    for (std::size_t idx = 0; idx < tokens.size(); ++idx) {
+        if (std::find(dot_addresses.begin(), dot_addresses.end(), tokens[idx].normalized) == dot_addresses.end()) continue;
+        auto start_idx = idx + 1;
+        while (start_idx < tokens.size() &&
+               std::find(connectors.begin(), connectors.end(), tokens[start_idx].normalized) != connectors.end()) {
+            ++start_idx;
+        }
+        if (start_idx < tokens.size()) {
+            return std::string(trim_wrapper(utterance.substr(tokens[start_idx].byte_start), true));
+        }
+        auto cut_idx = idx;
+        while (cut_idx > 0 &&
+               std::find(trailing_fillers.begin(), trailing_fillers.end(), tokens[cut_idx - 1].normalized) != trailing_fillers.end()) {
+            --cut_idx;
+        }
+        if (cut_idx > 0) {
+            const auto payload = trim_wrapper(utterance.substr(0, tokens[cut_idx].byte_start), false, true);
+            if (!payload.empty()) return std::string(payload);
+        }
+        break;
+    }
+    return std::string(trim_wrapper(utterance));
 }
 
 MlClassification HashedMlClassifier::classify_detailed(std::string_view utterance) const {

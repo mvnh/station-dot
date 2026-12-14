@@ -33,13 +33,16 @@ using UtteranceCallback = std::function<void(const RouteDecision& decision)>;
 using BusyCheck = std::function<bool()>;
 using FollowUpCheck = std::function<bool()>;
 using AwaitingDotCheck = std::function<bool()>;
+using HasUnreadCheck = std::function<bool()>;
+using AliceActivityCallback = std::function<void()>;
 
 class UniproxyProxy {
 public:
     UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
                   UpstreamDialer upstream_dialer, UtteranceCallback on_utterance = {},
                   bool suppress_dot_responses = false, BusyCheck is_busy = {},
-                  FollowUpCheck is_in_follow_up = {}, AwaitingDotCheck is_awaiting_dot = {});
+                  FollowUpCheck is_in_follow_up = {}, AwaitingDotCheck is_awaiting_dot = {},
+                  HasUnreadCheck has_unread = {}, AliceActivityCallback on_alice_activity = {});
     ~UniproxyProxy();
 
     bool start();

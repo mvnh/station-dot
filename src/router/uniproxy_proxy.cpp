@@ -513,6 +513,8 @@ struct UniproxyProxy::Impl {
     BusyCheck is_busy;
     FollowUpCheck is_in_follow_up;
     AwaitingDotCheck is_awaiting_dot;
+    HasUnreadCheck has_unread;
+    AliceActivityCallback on_alice_activity;
     std::atomic<bool> stopped{false};
     std::mutex listener_mutex;
     int listener = -1;
@@ -533,13 +535,23 @@ struct UniproxyProxy::Impl {
 
     Impl(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
          UpstreamDialer dialer, UtteranceCallback on_utterance, bool suppress_dot_responses, BusyCheck is_busy,
-         FollowUpCheck is_in_follow_up, AwaitingDotCheck is_awaiting_dot)
+         FollowUpCheck is_in_follow_up, AwaitingDotCheck is_awaiting_dot, HasUnreadCheck has_unread,
+         AliceActivityCallback on_alice_activity)
         : listen_port(listen_port), router(router), logger(logger), dialer(std::move(dialer)),
           on_utterance(std::move(on_utterance)), suppress_dot_responses(suppress_dot_responses),
           is_busy(std::move(is_busy)), is_in_follow_up(std::move(is_in_follow_up)),
-          is_awaiting_dot(std::move(is_awaiting_dot)) {}
+          is_awaiting_dot(std::move(is_awaiting_dot)), has_unread(std::move(has_unread)),
+          on_alice_activity(std::move(on_alice_activity)) {}
 
     ~Impl() { if (listener >= 0) ::close(listener); }
+
+    void notify_alice_activity() {
+        try {
+            if (on_alice_activity) on_alice_activity();
+        } catch (...) {
+            logger.warn("proxy", "Alice activity observer failed; continuing relay");
+        }
+    }
 
     bool send_upstream(const ProxyFrame& frame) {
         std::lock_guard lock(upstream_send_mutex_);
@@ -705,6 +717,7 @@ struct UniproxyProxy::Impl {
                     return true;
                 }
                 logger.debug("proxy", "binary frame bytes=" + std::to_string(frame.payload.size()));
+                notify_alice_activity();
             } else if (frame.opcode == WsFrameOpcode::Text) {
                 const auto info = parse_uniproxy_directive(frame.payload);
                 if (intercept_tts(frame, info ? &*info : nullptr)) return true;
@@ -718,11 +731,12 @@ struct UniproxyProxy::Impl {
                     }
                     const bool in_follow_up = is_in_follow_up && is_in_follow_up();
                     const bool awaiting_dot = is_awaiting_dot && is_awaiting_dot();
-                    const auto decision = router.route(*info->final_asr_utterance, in_follow_up, awaiting_dot);
+                    const bool unread = has_unread && has_unread();
+                    const auto decision = router.route(*info->final_asr_utterance, in_follow_up, awaiting_dot, unread);
                     logger.info("proxy", std::string("route=") + (decision.target == RouteTarget::Dot ? "Dot" : "Alice") +
                                 " utterance=" + *info->final_asr_utterance + " forwarded_text=" + decision.forwarded_text +
                                 " reason=" + decision.reason);
-                    if (suppress_dot_responses && decision.target == RouteTarget::Dot) {
+                    if (suppress_dot_responses && (decision.target == RouteTarget::Dot || decision.silent_close)) {
                         tracker.suppress_ref(info->ref_message_id, now_ms, 5000);
                     }
                     try {
@@ -734,6 +748,10 @@ struct UniproxyProxy::Impl {
                 if (suppress_dot_responses && info && tracker.should_suppress_text(*info, now_ms)) {
                     logger.debug("proxy", "suppressed directive ns=" + info->ns + " name=" + info->name);
                     return true;
+                }
+                if (info && ((info->ns == "System" && info->name == "InputStartAck") ||
+                             (info->ns == "TTS" && info->name == "Speak"))) {
+                    notify_alice_activity();
                 }
             }
         } catch (...) {
@@ -789,6 +807,11 @@ struct UniproxyProxy::Impl {
                     if (result.status != WsRecvStatus::Frame) break;
                     const auto& frame = result.frame;
                     if (from_upstream && should_suppress(frame, tracker)) continue;
+                    if (!from_upstream && frame.opcode == WsFrameOpcode::Text &&
+                        (frame.payload.find("\"VoiceInput\"") != std::string::npos ||
+                         frame.payload.find("\"Recognize\"") != std::string::npos)) {
+                        notify_alice_activity();
+                    }
                     const ProxyFrame outgoing_frame{frame.opcode, frame.payload};
                     if (from_upstream ? !destination.send_frame(outgoing_frame) : !send_upstream(outgoing_frame)) break;
                     if (frame.opcode == WsFrameOpcode::Close) break;
@@ -818,10 +841,12 @@ struct UniproxyProxy::Impl {
 UniproxyProxy::UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
                              UpstreamDialer upstream_dialer, UtteranceCallback on_utterance,
                              bool suppress_dot_responses, BusyCheck is_busy, FollowUpCheck is_in_follow_up,
-                             AwaitingDotCheck is_awaiting_dot)
+                             AwaitingDotCheck is_awaiting_dot, HasUnreadCheck has_unread,
+                             AliceActivityCallback on_alice_activity)
     : impl_(std::make_unique<Impl>(listen_port, router, logger, std::move(upstream_dialer),
                                    std::move(on_utterance), suppress_dot_responses, std::move(is_busy),
-                                   std::move(is_in_follow_up), std::move(is_awaiting_dot))) {}
+                                   std::move(is_in_follow_up), std::move(is_awaiting_dot), std::move(has_unread),
+                                   std::move(on_alice_activity))) {}
 
 UniproxyProxy::~UniproxyProxy() { stop(); }
 

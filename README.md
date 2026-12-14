@@ -36,6 +36,18 @@ phrases such as «Секунду.», and continuation promises such as «сей�
 are spoken with `[wait]` stripped. The purple waiting LED stays on until the real
 answer arrives, without opening follow-up listening early.
 
+Phase 2 proactive Dot messages are saved in a persistent queue at
+`state_dir/notifications.json`. On startup, `conversations.history` recovers messages
+after the saved last-seen cursor. New proactive messages play a soft chime and,
+while idle, automatically open a ~3-second wake-wordless listening window. Answer
+«Да», «Слушаю» or «Чё случилось?» directly to hear pending messages in order with
+Dot's `ermil.gpu` voice (or the configured `[speech].tts_voice`). Stay silent to
+leave the amber `Unread` LED on for later, then say «Алиса, прочитай уведомления».
+When muted, only the amber indicator lights, without chime or listening.
+After the last notification, the follow-up window continues on that notification's
+Slack thread.
+Say «Очисти уведомления» to clear the unread queue without reading it.
+
 The local Mac speech server provides `POST /v1/stt`, `POST /v1/tts`, and
 `GET /health`. Local microphone capture and HTTP STT submission are not yet wired
 into the daemon. The package includes a two-tone notification WAV for Dot handoffs

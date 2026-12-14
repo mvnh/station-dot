@@ -97,23 +97,95 @@ void matches_python_golden_parity_bit_for_bit() {
             "empty feature vector and truncated UTF-8 must fail open");
 }
 
+void strips_explicit_dot_wrapper_cleanly() {
+    const std::pair<std::string_view, std::string_view> examples[]{
+        {"Попроси dota сказать, какая погода", "сказать, какая погода"},
+        {"Пусть дот расскажет короткий факт", "расскажет короткий факт"},
+        {"Позови Дота и поручи ему рассказать мне, что осталось по матану", "рассказать мне, что осталось по матану"},
+        {"Дот, не меняй расписание, только проверь дату", "не меняй расписание, только проверь дату"},
+        {"Расскажи про зимнюю сессию, Дот", "Расскажи про зимнюю сессию"},
+        {"Алиса, поручи Доту рассказать анекдот", "рассказать анекдот"},
+        {"  АЛИСА!: Попроси Дота: - Проверить Ёлку и API! \n", "Проверить Ёлку и API!"},
+        {"Дот, а попроси его и скажи ему, чтобы он передай спроси чтоб пусть пожалуйста плиз у него к нему Проверь!", "Проверь!"},
+        {"Какая погода, дот?", "Какая погода"},
+        {"  Проверь Ёлку и API?!, пожалуйста, у Дота!  ", "Проверь Ёлку и API?!"},
+        {"Расскажи факт: - плиз к с для от Доту", "Расскажи факт"},
+        {"Дот, сравни Дота и Алису", "сравни Дота и Алису"},
+        {"  Дот, пожалуйста!  ", "Дот, пожалуйста!"},
+        {"пожалуйста, Дот", "пожалуйста, Дот"},
+        {"  - Дот  ", "- Дот"},
+        {"  Проверь Ёлку, не меняй API! \n", "Проверь Ёлку, не меняй API!"},
+        {"дотянуться до 1дот и дот1", "дотянуться до 1дот и дот1"},
+        {"  !? 🦔 \n", "!? 🦔"},
+        {" \t\n", ""},
+        {"", ""}
+    };
+    for (const auto& [text, expected] : examples) {
+        if (strip_explicit_dot_wrapper(text) != expected) {
+            throw std::runtime_error("explicit Dot wrapper mismatch: " + std::string(text));
+        }
+    }
+    for (const auto address : {"ДОТ", "Дота", "Доту", "Дотом", "Доте", "Дотик", "Дотику", "DOT", "DOTA"}) {
+        require(strip_explicit_dot_wrapper(std::string(address) + ", Проверь Ёлку!") == "Проверь Ёлку!",
+                "all normalized Dot addresses must preserve payload casing and punctuation");
+    }
+}
+
+void follow_up_continues_short_replies_and_silently_closes_explicit_exits() {
+    HashedMlClassifier classifier;
+    IntentRouter router(&classifier);
+    const std::pair<std::string_view, RouteTarget> examples[]{
+        {"Нормально, да", RouteTarget::Dot},
+        {"Да, именно так", RouteTarget::Dot},
+        {"А подробнее?", RouteTarget::Dot},
+        {"Спасибо", RouteTarget::Alice},
+        {"Благодарю", RouteTarget::Alice},
+        {"Всё", RouteTarget::Alice},
+        {"Пока", RouteTarget::Alice},
+        {"Бывай", RouteTarget::Alice},
+        {"Отбой", RouteTarget::Alice},
+        {"Не надо", RouteTarget::Alice},
+        {"Достаточно", RouteTarget::Alice},
+    };
+    for (const auto& [text, target] : examples) {
+        const auto decision = router.route(text, true);
+        const auto source = target == RouteTarget::Alice ? RouteSource::ExplicitAliceRule : RouteSource::FollowUpContinuation;
+        const auto reason = target == RouteTarget::Alice ? "follow-up exit" : "follow-up window";
+        const bool silent_close = target == RouteTarget::Alice;
+        if (decision.target != target || decision.source != source || decision.reason != reason ||
+            decision.silent_close != silent_close ||
+            decision.forwarded_text != (silent_close ? std::string_view{} : text) || decision.needs_task_prompt) {
+            throw std::runtime_error("follow-up routing mismatch: " + std::string(text));
+        }
+    }
+    const auto household = router.route("Какая погода", true);
+    require(household.target == RouteTarget::Alice && household.reason == "household fast-path" &&
+            !household.silent_close && household.forwarded_text == "Какая погода",
+            "follow-up weather must let Alice answer normally");
+}
+
 void routes_rfc_acceptance_cases_and_bare_dot_invocation() {
     HashedMlClassifier classifier;
     IntentRouter router(&classifier);
-    const std::tuple<std::string_view, RouteTarget, RouteSource, std::string_view, bool> examples[]{
-        {"Поставь будильник на семь, завтра экзамен", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false},
-        {"Во сколько мне встать, чтобы успеть на экзамен?", RouteTarget::Dot, RouteSource::Classifier, "ml dot_by_scope", false},
-        {"Попроси Дота сказать, какая погода", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false},
-        {"Пусть dota расскажет короткий факт", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false},
-        {"Что такое Дот?", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false},
-        {"Не зови Дота, скажи сама какая погода", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false},
-        {"Позови Дота", RouteTarget::Dot, RouteSource::ExplicitDotRule, "bare dot invocation", true},
-        {"Позови Дота на помощь", RouteTarget::Dot, RouteSource::ExplicitDotRule, "bare dot invocation", true}
+    const std::tuple<std::string_view, RouteTarget, RouteSource, std::string_view, bool, std::string_view> examples[]{
+        {"Поставь будильник на семь, завтра экзамен", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false,
+         "Поставь будильник на семь, завтра экзамен"},
+        {"Во сколько мне встать, чтобы успеть на экзамен?", RouteTarget::Dot, RouteSource::Classifier, "ml dot_by_scope", false,
+         "Во сколько мне встать, чтобы успеть на экзамен?"},
+        {"Попроси Дота сказать, какая погода", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false,
+         "сказать, какая погода"},
+        {"Пусть dota расскажет короткий факт", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false,
+         "расскажет короткий факт"},
+        {"Что такое Дот?", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false, "Что такое Дот?"},
+        {"Не зови Дота, скажи сама какая погода", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false,
+         "Не зови Дота, скажи сама какая погода"},
+        {"Позови Дота", RouteTarget::Dot, RouteSource::ExplicitDotRule, "bare dot invocation", true, ""},
+        {"Позови Дота на помощь", RouteTarget::Dot, RouteSource::ExplicitDotRule, "bare dot invocation", true, ""}
     };
-    for (const auto& [text, target, source, reason, prompt] : examples) {
+    for (const auto& [text, target, source, reason, prompt, forwarded_text] : examples) {
         const auto decision = router.route(text);
         if (decision.target != target || decision.source != source || decision.reason != reason ||
-            decision.needs_task_prompt != prompt || decision.forwarded_text != (prompt ? "" : text)) {
+            decision.needs_task_prompt != prompt || decision.forwarded_text != forwarded_text || decision.silent_close) {
             throw std::runtime_error("RFC routing mismatch: " + std::string(text));
         }
     }
@@ -128,12 +200,18 @@ void routes_rfc_acceptance_cases_and_bare_dot_invocation() {
     }
     const auto task = router.route("  Когда у меня экзамен? \n", false, true);
     require(task.target == RouteTarget::Dot && task.source == RouteSource::ExplicitDotRule &&
-            task.forwarded_text == "Когда у меня экзамен?" && task.reason == "awaiting dot task" && !task.needs_task_prompt,
+            task.forwarded_text == "Когда у меня экзамен?" && task.reason == "awaiting dot task" &&
+            !task.needs_task_prompt && !task.silent_close,
             "awaiting Dot must forward the next task without reclassification");
     const auto cancelled = router.route("Отмена", false, true);
     require(cancelled.target == RouteTarget::Alice && cancelled.source == RouteSource::ExplicitAliceRule &&
-            cancelled.reason == "awaiting dot cancelled" && !cancelled.needs_task_prompt,
+            cancelled.reason == "awaiting dot cancelled" && !cancelled.needs_task_prompt &&
+            cancelled.silent_close && cancelled.forwarded_text.empty(),
             "awaiting Dot must respect cancellation");
+    const auto household = router.route("Поставь таймер", true);
+    require(household.target == RouteTarget::Alice && household.reason == "household fast-path" &&
+            !household.silent_close && household.forwarded_text == "Поставь таймер",
+            "follow-up timer must let Alice answer normally");
 
     FakeClassifier unused;
     unused.throws = true;
@@ -141,28 +219,79 @@ void routes_rfc_acceptance_cases_and_bare_dot_invocation() {
     for (const auto text : {"Отмена", "Отбой!", "АЛИСА, НЕ НАДО, спасибо", "Хватит", "Стоп", "Ничего", "Забудь задачу"}) {
         const auto decision = awaiting.route(text, true, true);
         require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
-                decision.reason == "awaiting dot cancelled" && decision.forwarded_text == text && !decision.needs_task_prompt,
+                decision.reason == "awaiting dot cancelled" && decision.forwarded_text.empty() &&
+                decision.silent_close && !decision.needs_task_prompt,
                 "awaiting cancellation must precede follow-up routing");
     }
-    for (const auto text : {"Спасибо", "Поставь таймер", "Что такое анархизм", "стопка книг"}) {
+    for (const auto text : {"Спасибо", "Поставь таймер", "Что такое анархизм", "стопка книг", "Дот, Проверь Ёлку!"}) {
         const auto decision = awaiting.route(text, true, true);
         require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule &&
-                decision.reason == "awaiting dot task" && decision.forwarded_text == text && !decision.needs_task_prompt,
+                decision.reason == "awaiting dot task" && decision.forwarded_text == text &&
+                !decision.needs_task_prompt && !decision.silent_close,
                 "awaiting task must bypass classifier, household and follow-up exit rules");
     }
     require(unused.call_count == 0, "awaiting Dot must never call classifier");
 }
 
-void uses_classifier_explicit_flag_and_preserves_full_utterance() {
+void routes_notification_read_and_clear_only_when_unread() {
+    FakeClassifier classifier;
+    classifier.result = {true, RouteTarget::Alice, "general"};
+    IntentRouter router(&classifier);
+    for (const auto text : {"Слушаю", "Да", "Что случилось?", "Чё случилось?", "Чего случилось?",
+                            "Прочитай уведомления", "Что написал Дот?",
+                            "  АЛИСА, СЛУШАЮ! \n", "Да, Дот", "Давай послушаем", "Что там нового?",
+                            "Что нового", "Прочитай", "Озвучь уведомления",
+                            "Пожалуйста прочитай уведомления", "Скажи какие уведомления пришли",
+                            "Скажи что прислал Дот", "Проверь что пришло от Дота", "Есть уведомления от Дота?"}) {
+        const auto decision = router.route(text, false, false, true);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule &&
+                decision.read_notifications && !decision.clear_notifications && !decision.needs_task_prompt &&
+                decision.forwarded_text.empty() && decision.reason == "read notifications",
+                "unread confirmation must read notifications without forwarding a Slack task");
+    }
+    for (const auto text : {"Очисти уведомления", "Удали уведомления", "Сбрось уведомления",
+                            "Пропусти уведомления", "Алиса, убери уведомления, пожалуйста"}) {
+        const auto decision = router.route(text, false, false, true);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule &&
+                decision.clear_notifications && !decision.read_notifications && !decision.needs_task_prompt &&
+                decision.forwarded_text.empty() && decision.reason == "clear notifications",
+                "unread clear command must clear notifications without forwarding a Slack task");
+    }
+    require(classifier.call_count == 0, "notification rules must precede classification");
+    for (const auto text : {"Слушаю", "Да", "Что случилось?", "Чё случилось?", "Чего случилось?",
+                            "Прочитай уведомления", "Что написал Дот?", "Очисти уведомления"}) {
+        for (const auto follow_up : {false, true}) {
+            for (const auto awaiting : {false, true}) {
+                const auto decision = router.route(text, follow_up, awaiting, false);
+                require(!decision.read_notifications && !decision.clear_notifications,
+                        "without unread items no context may read or clear notifications");
+                if (follow_up || awaiting) {
+                    const auto active = router.route(text, follow_up, awaiting, true);
+                    require(!active.read_notifications && !active.clear_notifications,
+                            "unread notifications must not override an active follow-up or pending Dot task");
+                }
+            }
+        }
+    }
+    for (const auto text : {"Слушаюсь", "Прочитайте", "Озвучька", "Очисти уведомлениями", "Давай поставим будильник"}) {
+        const auto decision = router.route(text, false, false, true);
+        require(!decision.read_notifications && !decision.clear_notifications,
+                "notification prefix rules must respect phrase boundaries");
+    }
+}
+
+void uses_classifier_explicit_flag_and_preserves_payload() {
     FakeClassifier classifier;
     IntentRouter router(&classifier);
     classifier.result = {true, RouteTarget::Dot, "explicit", true};
     const auto decision = router.route("  АЛИСА!: Попроси Дота: - Проверить Ёлку и API \n");
     require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule &&
-            decision.forwarded_text == "АЛИСА!: Попроси Дота: - Проверить Ёлку и API" &&
+            decision.forwarded_text == "Проверить Ёлку и API" &&
             decision.reason == "explicit" && !decision.needs_task_prompt,
-            "explicit classification must preserve the complete trimmed utterance");
+            "explicit classification must strip the wrapper and preserve the original payload");
     classifier.result.is_explicit_dot = false;
+    require(router.route("Дот, Проверь Ёлку!").forwarded_text == "Дот, Проверь Ёлку!",
+            "scope classification must preserve Dot mentions unchanged");
     require(router.route("Позови Дота").source == RouteSource::Classifier &&
             !router.route("Позови Дота").needs_task_prompt, "bare detection requires explicit Dot classification");
     classifier.result = {true, RouteTarget::Alice, "general", true};
@@ -173,7 +302,8 @@ void uses_classifier_explicit_flag_and_preserves_full_utterance() {
         for (const auto awaiting : {false, true}) {
             const auto empty = router.route(" \t\r\n\v\f ", follow_up, awaiting);
             require(empty.target == RouteTarget::Alice && empty.source == RouteSource::FailOpenDefault &&
-                    empty.forwarded_text.empty() && empty.reason == "empty utterance" && !empty.needs_task_prompt,
+                    empty.forwarded_text.empty() && empty.reason == "empty utterance" &&
+                    !empty.needs_task_prompt && !empty.silent_close,
                     "whitespace must fail open before checking conversation state");
         }
     }
@@ -190,7 +320,8 @@ void fast_paths_household_commands_only_during_follow_up() {
                             "ГРОМЧЕ", "тише на два деления", "хватит!", "пауза.", "продолжи, пожалуйста"}) {
         const auto decision = router.route(text, true);
         require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
-                decision.forwarded_text == text && decision.reason == "household fast-path" && !decision.needs_task_prompt,
+                decision.forwarded_text == text && decision.reason == "household fast-path" &&
+                !decision.needs_task_prompt && !decision.silent_close,
                 "follow-up household command must use Alice unless classifier explicitly predicts Dot");
         require(classifier.call_count == ++calls, "household fast-path must check for explicit Dot classification");
         require(router.route(text).source == RouteSource::Classifier, "normal mode must delegate household queries");
@@ -204,7 +335,7 @@ void fast_paths_household_commands_only_during_follow_up() {
     classifier.result = {true, RouteTarget::Dot, "explicit", true};
     const auto explicit_dot = router.route("Попроси Дота сказать, какая погода", true);
     require(explicit_dot.target == RouteTarget::Dot && explicit_dot.source == RouteSource::ExplicitDotRule &&
-            explicit_dot.forwarded_text == "Попроси Дота сказать, какая погода" && !explicit_dot.needs_task_prompt,
+            explicit_dot.forwarded_text == "сказать, какая погода" && !explicit_dot.needs_task_prompt,
             "explicit classifier prediction must override household fast-path");
     classifier.result.ok = false;
     require(router.route("включи свет", true).target == RouteTarget::Alice, "household classifier failure must fail open");
@@ -215,11 +346,9 @@ void fast_paths_household_commands_only_during_follow_up() {
 }
 
 void continues_active_dot_follow_up_and_respects_exit_and_household() {
-    FakeClassifier classifier;
-    classifier.result = {true, RouteTarget::Alice, "general"};
-    IntentRouter router(&classifier);
+    IntentRouter router;
     for (const auto text : {"А подробнее?", "Расскажи ещё один", "почему", "Алиса, а подробнее?",
-                            "вселенная", "всегда", "покажи пример", "спасибочки"}) {
+                            "вселенная", "всегда", "покажи пример", "спасибочки", "Дот, Проверь Ёлку!"}) {
         const auto decision = router.route(text, true);
         require(decision.target == RouteTarget::Dot && decision.source == RouteSource::FollowUpContinuation,
                 "active follow-up must continue with Dot without the classifier");
@@ -235,15 +364,14 @@ void continues_active_dot_follow_up_and_respects_exit_and_household() {
                             "АЛИСА, СПАСИБО!", "спасибо за ответ", "не надо, спасибо", "всё!"}) {
         const auto decision = router.route(text, true);
         require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
-                decision.reason == "follow-up exit", "closing phrase must exit follow-up through Alice");
-        require(decision.forwarded_text == text, "follow-up exit must preserve original text");
+                decision.reason == "follow-up exit" && decision.silent_close, "closing phrase must silently exit follow-up");
+        require(decision.forwarded_text.empty(), "follow-up exit must not forward a Slack task");
     }
     const auto trimmed = router.route("  А подробнее? \n", true);
     require(trimmed.forwarded_text == "А подробнее?", "follow-up forwarding must trim whitespace");
     const auto explicit_dot = router.route("Дот, спасибо", true);
     require(explicit_dot.target == RouteTarget::Dot && explicit_dot.source == RouteSource::FollowUpContinuation &&
             explicit_dot.forwarded_text == "Дот, спасибо", "non-exit utterance must continue without stripping Dot address");
-    require(classifier.call_count == 3, "only household fast-path checks may call classifier during follow-up");
 
     const auto inactive = IntentRouter{}.route("А подробнее?", false);
     require(inactive.target == RouteTarget::Alice && inactive.source == RouteSource::FailOpenDefault,
@@ -528,8 +656,8 @@ void extracts_final_asr_utterance_and_ignores_partial() {
     require(utterance && *utterance == "Алиса, поручи Доту найти вакансии", "final normalized utterance must extract");
     HashedMlClassifier classifier;
     const auto decision = IntentRouter{&classifier}.route(*utterance);
-    require(decision.target == RouteTarget::Dot && decision.forwarded_text == *utterance,
-             "final ASR must route to Dot with full utterance");
+    require(decision.target == RouteTarget::Dot && decision.forwarded_text == "найти вакансии",
+             "final ASR must route to Dot with the delegation wrapper stripped");
     const auto words = extract_uniproxy_asr_utterance(R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"words":[{"value":"Дот,"},{"value":"проверь"},{"value":"почту"}]}]}}})");
     require(words && *words == "Дот, проверь почту", "word values must join with single spaces");
     const auto fallback = extract_uniproxy_asr_utterance(R"({"directive":{"header":{"namespace":"ASR","name":"Result"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"","words":[{"value":"стоп"}]}]}}})");
@@ -994,8 +1122,8 @@ void relays_text_and_binary_frames_bidirectionally_over_loopback() {
                     "throwing observer must not prevent subsequent ASR routing or frame relay");
             require(state->decisions.size() == 2, "partial ASR must not invoke observer");
             for (const auto& decision : state->decisions) {
-                require(decision.target == RouteTarget::Dot && decision.forwarded_text == "Алиса, поручи Доту найти вакансии",
-                         "observer must receive full Dot routing decision");
+                require(decision.target == RouteTarget::Dot && decision.forwarded_text == "найти вакансии",
+                         "observer must receive Dot payload without the delegation wrapper");
             }
         }
         // Fragmentation and 64-bit lengths must preserve binary messages, including NULs.
@@ -1079,8 +1207,8 @@ void suppresses_dot_reply_end_to_end_when_enabled() {
         {
             std::lock_guard lock(state->mutex);
             require(state->decisions.size() == 1 && state->decisions[0].target == RouteTarget::Dot &&
-                    state->decisions[0].forwarded_text == "Поручи доту проверить почту",
-                     "final ASR must notify observer once with full Dot utterance");
+                    state->decisions[0].forwarded_text == "проверить почту",
+                     "final ASR must notify observer once with cleaned Dot payload");
         }
         state->push({WsFrameOpcode::Binary, binary});
         expect_server_frame(client.get(), 2, binary);
@@ -1088,6 +1216,135 @@ void suppresses_dot_reply_end_to_end_when_enabled() {
     require(logs.str().find("suppressed directive ns=TTS name=Speak") != std::string::npos &&
             logs.str().find("suppressed binary TTS bytes=9") != std::string::npos,
             "suppressed directives and binary TTS must log at Debug");
+}
+
+void notifies_alice_activity_on_voice_input_and_alice_tts_only() {
+    using bridge::WsFrameOpcode;
+    auto state = std::make_shared<FakeWsState>();
+    std::ostringstream logs;
+    core::Logger logger(logs);
+    HashedMlClassifier classifier;
+    IntentRouter router(&classifier);
+    std::atomic<int> activity_count{0};
+    UniproxyProxy proxy(0, router, logger,
+                        [state](std::string_view) { return std::make_unique<FakeWsLink>(state); },
+                        {}, /*suppress_dot_responses=*/true, {}, {}, {}, {}, [&] {
+        if (activity_count.fetch_add(1) == 0) throw std::runtime_error("activity observer error");
+    });
+    require(proxy.start(), "activity proxy must bind a loopback port");
+    ProxyRunner runner(proxy);
+    const Fd client(connect_proxy(proxy.bound_port()));
+    proxy_handshake(client.get());
+
+    send_masked_frame(client.get(), 1, R"({"event":{"header":{"namespace":"ASR","name":"VoiceInput"}}})");
+    state->wait_for_sent(1);
+    require(activity_count.load() == 1, "client VoiceInput must notify Alice activity even if observer throws");
+    send_masked_frame(client.get(), 1, R"({"event":{"header":{"namespace":"ASR","name":"Recognize"}}})");
+    state->wait_for_sent(2);
+    require(activity_count.load() == 2, "client Recognize must notify Alice activity");
+    send_masked_frame(client.get(), 1, R"({"event":{"header":{"namespace":"System","name":"Ping"}}})");
+    send_masked_frame(client.get(), 2, "microphone audio");
+    state->wait_for_sent(4);
+    require(activity_count.load() == 2, "unrelated client events and microphone audio must not notify activity");
+
+    const std::string ack = R"({"directive":{"header":{"namespace":"System","name":"InputStartAck","refMessageId":"alice"},"payload":{}}})";
+    state->push({WsFrameOpcode::Text, ack});
+    expect_server_frame(client.get(), 1, ack);
+    require(activity_count.load() == 3, "unsuppressed InputStartAck must notify Alice activity");
+    const auto speak = tts_speak("alice", 7);
+    state->push({WsFrameOpcode::Text, speak});
+    expect_server_frame(client.get(), 1, speak);
+    require(activity_count.load() == 4, "unsuppressed Alice TTS.Speak must notify activity");
+    const std::string audio = std::string("\x00\x00\x00\x07", 4) + "audio";
+    state->push({WsFrameOpcode::Binary, audio});
+    expect_server_frame(client.get(), 2, audio);
+    require(activity_count.load() == 5, "unsuppressed Alice audio must extend activity");
+
+    const std::string asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"dot"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Дот, проверь почту"}]}}})";
+    const std::string dot_ack = R"({"directive":{"header":{"namespace":"System","name":"InputStartAck","refMessageId":"dot"},"payload":{}}})";
+    state->push({WsFrameOpcode::Text, asr});
+    state->push({WsFrameOpcode::Text, dot_ack});
+    state->push({WsFrameOpcode::Text, tts_speak("dot-other", 8)});
+    state->push({WsFrameOpcode::Binary, std::string("\x00\x00\x00\x08", 4) + "Dot audio"});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":8}})"});
+    state->push({WsFrameOpcode::Pong, "suppression barrier"});
+    expect_server_frame(client.get(), 1, asr);
+    expect_server_frame(client.get(), 10, "suppression barrier");
+    require(activity_count.load() == 5, "suppressed Dot directives and audio must not notify Alice activity");
+
+    auto synthesis = std::async(std::launch::async, [&] { return proxy.synthesize_tts("Дот", "zahar", 2000); });
+    const auto message_id = tts_request_id(state, 5);
+    require(activity_count.load() == 5, "synthetic TTS.Generate must not notify Alice activity");
+    state->push({WsFrameOpcode::Text, tts_speak(message_id, 42)});
+    state->push({WsFrameOpcode::Binary, std::string("\x00\x00\x00\x2a", 4) + "PCM1"});
+    state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":42}})"});
+    state->push({WsFrameOpcode::Pong, "synthetic barrier"});
+    expect_server_frame(client.get(), 10, "synthetic barrier");
+    require(synthesis.get().ok, "synthetic TTS must still succeed during suppression");
+    require(activity_count.load() == 5, "intercepted synthetic TTS replies must not notify Alice activity");
+}
+
+void suppresses_silent_close_replies_but_preserves_follow_up_household() {
+    using bridge::WsFrameOpcode;
+    const std::tuple<std::string_view, bool, bool, std::string_view> cases[]{
+        {"Спасибо", false, true, "follow-up exit"},
+        {"Отмена", true, true, "awaiting dot cancelled"},
+        {"Какая погода", false, false, "household fast-path"},
+        {"Поставь таймер", false, false, "household fast-path"},
+    };
+    for (const auto& [text, awaiting, silent_close, reason] : cases) {
+        auto state = std::make_shared<FakeWsState>();
+        std::ostringstream logs;
+        core::Logger logger(logs);
+        HashedMlClassifier classifier;
+        IntentRouter router(&classifier);
+        UniproxyProxy proxy(0, router, logger,
+                            [state](std::string_view) { return std::make_unique<FakeWsLink>(state); },
+                            [state](const RouteDecision& decision) {
+            std::lock_guard lock(state->mutex);
+            state->decisions.push_back(decision);
+        }, /*suppress_dot_responses=*/true, {}, [] { return true; }, [awaiting] { return awaiting; });
+        require(proxy.start(), "silent-close proxy must bind a loopback port");
+        {
+            ProxyRunner runner(proxy);
+            const Fd client(connect_proxy(proxy.bound_port()));
+            proxy_handshake(client.get());
+            const auto asr = nlohmann::json{{"directive", {
+                {"header", {{"namespace", "ASR"}, {"name", "Result"}, {"refMessageId", "ref-close"}}},
+                {"payload", {{"endOfUtt", true}, {"recognition", {{{"normalized", text}}}}}}
+            }}}.dump();
+            const std::string vins = R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-close"},"payload":{}}})";
+            const auto speak = tts_speak("ref-OTHER", 3);
+            const std::string binary = std::string("\x00\x00\x00\x03", 4) + "audio";
+            const std::string control = R"({"streamcontrol":{"streamId":3}})";
+            state->push({WsFrameOpcode::Text, asr});
+            state->push({WsFrameOpcode::Text, vins});
+            state->push({WsFrameOpcode::Text, speak});
+            state->push({WsFrameOpcode::Binary, binary});
+            state->push({WsFrameOpcode::Text, control});
+            state->push({WsFrameOpcode::Pong, "reply barrier"});
+            expect_server_frame(client.get(), 1, asr);
+            if (!silent_close) {
+                expect_server_frame(client.get(), 1, vins);
+                expect_server_frame(client.get(), 1, speak);
+                expect_server_frame(client.get(), 2, binary);
+                expect_server_frame(client.get(), 1, control);
+            }
+            // Reaching the barrier proves silent-close replies leaked no frames.
+            expect_server_frame(client.get(), 10, "reply barrier");
+            std::lock_guard lock(state->mutex);
+            require(state->decisions.size() == 1, "final ASR must notify the observer exactly once");
+            const auto& decision = state->decisions.front();
+            require(decision.target == RouteTarget::Alice && decision.reason == reason &&
+                    decision.silent_close == silent_close && !decision.needs_task_prompt &&
+                    !decision.read_notifications && !decision.clear_notifications &&
+                    decision.forwarded_text == (silent_close ? std::string_view{} : text),
+                    "silent close must notify without a Slack task; household must preserve its query");
+        }
+        require(logs.str().find("route=Alice utterance=" + std::string(text)) != std::string::npos &&
+                logs.str().find("reason=" + std::string(reason)) != std::string::npos,
+                "silent-close and household routes must retain Alice routing logs");
+    }
 }
 
 void suppresses_accidental_wake_word_while_busy_with_dot() {
@@ -1370,8 +1627,11 @@ void upstream_dialer_fails_closed_without_ca_or_wss() {
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
         {"HashedMlClassifier.MatchesPythonGoldenParityBitForBit", matches_python_golden_parity_bit_for_bit},
+        {"HashedMlClassifier.StripsExplicitDotWrapperCleanly", strips_explicit_dot_wrapper_cleanly},
+        {"IntentRouter.FollowUpContinuesShortRepliesAndSilentlyClosesExplicitExits", follow_up_continues_short_replies_and_silently_closes_explicit_exits},
         {"IntentRouter.RoutesRfcAcceptanceCasesAndBareDotInvocation", routes_rfc_acceptance_cases_and_bare_dot_invocation},
-        {"IntentRouter.UsesClassifierExplicitFlagAndPreservesFullUtterance", uses_classifier_explicit_flag_and_preserves_full_utterance},
+        {"IntentRouter.RoutesNotificationReadAndClearOnlyWhenUnread", routes_notification_read_and_clear_only_when_unread},
+        {"IntentRouter.UsesClassifierExplicitFlagAndPreservesPayload", uses_classifier_explicit_flag_and_preserves_payload},
         {"IntentRouter.FastPathsHouseholdCommandsOnlyDuringFollowUp", fast_paths_household_commands_only_during_follow_up},
         {"IntentRouter.ContinuesActiveDotFollowUpAndRespectsExitAndHousehold", continues_active_dot_follow_up_and_respects_exit_and_household},
         {"IntentRouter.DelegatesAmbiguousQueriesToClassifier", delegates_ambiguous_queries_to_classifier},
@@ -1388,6 +1648,8 @@ int main() {
         {"UniproxyProxy.AllowsImmediateRebindOnSamePort", allows_immediate_rebind_on_same_port},
         {"UniproxyProxy.RelaysTextAndBinaryFramesBidirectionallyOverLoopback", relays_text_and_binary_frames_bidirectionally_over_loopback},
         {"UniproxyProxy.SuppressesDotReplyEndToEndWhenEnabled", suppresses_dot_reply_end_to_end_when_enabled},
+        {"UniproxyProxy.NotifiesAliceActivityOnVoiceInputAndAliceTtsOnly", notifies_alice_activity_on_voice_input_and_alice_tts_only},
+        {"UniproxyProxy.SuppressesSilentCloseRepliesButPreservesFollowUpHousehold", suppresses_silent_close_replies_but_preserves_follow_up_household},
         {"UniproxyProxy.SuppressesAccidentalWakeWordWhileBusyWithDot", suppresses_accidental_wake_word_while_busy_with_dot},
         {"UniproxyProxy.SynthesizesTtsViaActiveUpstreamWithoutLeakingFramesToClient", synthesizes_tts_via_active_upstream_without_leaking_frames_to_client},
         {"UniproxyProxy.CompletesTtsOnChunkIdleWithoutJsonStreamControl", completes_tts_on_chunk_idle_without_json_stream_control},
