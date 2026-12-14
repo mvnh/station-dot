@@ -78,6 +78,17 @@ class TrainingTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(router.predict(self.model, text), expected)
 
+    def test_latin_delegation_and_alice_counterexamples(self):
+        cases = (
+            ("Попроси dota послать еще 1 тестовое уведомление через секунд 30", "dot_explicit"),
+            ("Передай dota что я сдал экзамен", "dot_explicit"),
+            ("Кто выиграл турнир по dota 2", "alice"),
+            ("Что такое dot", "alice"),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(router.predict(self.model, text), expected)
+
     def test_exported_model_and_parity(self):
         # Parse actual generated C++ literals, rather than just testing the exporter.
         header = (router.ROOT / "src/router/ml_router_weights.hpp").read_text()

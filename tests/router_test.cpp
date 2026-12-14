@@ -63,7 +63,7 @@ void matches_python_golden_parity_bit_for_bit() {
     std::ifstream stream(std::string(DOT_STATION_SOURCE_DIR) + "/tests/golden/router_parity.json");
     require(stream.good(), "Python golden parity fixture must open");
     const auto golden = nlohmann::json::parse(stream);
-    require(golden.is_array() && golden.size() == 33, "must check all 33 Python golden entries");
+    require(golden.is_array() && golden.size() == 37, "must check all 37 Python golden entries");
     HashedMlClassifier classifier;
     for (const auto& entry : golden) {
         const auto text = entry.at("text").get<std::string>();
@@ -176,6 +176,13 @@ void routes_rfc_acceptance_cases_and_bare_dot_invocation() {
          "сказать, какая погода"},
         {"Пусть dota расскажет короткий факт", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false,
          "расскажет короткий факт"},
+        {"Попроси dota послать еще 1 тестовое уведомление через секунд 30", RouteTarget::Dot,
+         RouteSource::ExplicitDotRule, "ml dot_explicit", false, "послать еще 1 тестовое уведомление через секунд 30"},
+        {"Передай dota что я сдал экзамен", RouteTarget::Dot, RouteSource::ExplicitDotRule, "ml dot_explicit", false,
+         "что я сдал экзамен"},
+        {"Кто выиграл турнир по dota 2", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false,
+         "Кто выиграл турнир по dota 2"},
+        {"Что такое dot", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false, "Что такое dot"},
         {"Что такое Дот?", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false, "Что такое Дот?"},
         {"Не зови Дота, скажи сама какая погода", RouteTarget::Alice, RouteSource::Classifier, "ml alice", false,
          "Не зови Дота, скажи сама какая погода"},

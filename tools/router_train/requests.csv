@@ -715,3 +715,123 @@ text,route,group
 Дот расскажи стихотворение,dot_explicit,literature
 Дот упомянул Гоголя кто это,alice,literature
 Как работает рифма,alice,literature
+Попроси dota послать еще 1 тестовое уведомление через секунд 30,dot_explicit,notification_delivery
+Поручи доту послать тестовое уведомление через 30 секунд,dot_explicit,notification_delivery
+Попроси дота прислать уведомление через минуту,dot_explicit,notification_delivery
+Пусть dota пришлёт уведомление через минуту,dot_explicit,notification_delivery
+Попроси dot отправить ещё одно уведомление через полминуты,dot_explicit,notification_delivery
+Поручи dotu сделать пробное уведомление через сорок секунд,dot_explicit,notification_delivery
+Алиса попроси dota написать тестовое уведомление чуть позже,dot_explicit,notification_delivery
+Попроси дотика прислать мне проверочное уведомление через две минуты,dot_explicit,notification_delivery
+Пусть dot пошлёт уведомление когда закончит проверку,dot_explicit,notification_delivery
+Попроси dota прислать напоминание через пять минут,dot_explicit,simple_reminders
+Скажи доту чтобы напомнил вечером,dot_explicit,simple_reminders
+Пусть dotu напомнит мне вынести мусор,dot_explicit,simple_reminders
+Алиса попроси dot прислать напоминание полить цветы,dot_explicit,simple_reminders
+Поручи dota отправить напоминание про ужин через час,dot_explicit,simple_reminders
+Не подключай dot напомни сама выключить утюг,alice,simple_reminders
+Попроси dota отправить сообщение позже,dot_explicit,notification_delivery
+Поручи dot написать мне сообщение завтра утром,dot_explicit,notification_delivery
+Пусть dotu пришлёт сообщение через полчаса,dot_explicit,notification_delivery
+Алиса попроси доту послать сообщение вечером,dot_explicit,notification_delivery
+Попроси дотика отправить мне ответ когда закончит,dot_explicit,notification_delivery
+Скажи dota чтобы прислал сообщение после обеда,dot_explicit,notification_delivery
+Попроси dota проверить моё расписание,dot_explicit,daily_calendar
+Спроси у dota что у меня на завтра,dot_explicit,daily_calendar
+"Dot, проверь расписание на завтра",dot_explicit,daily_calendar
+Попроси дотика проверить календарь,dot_explicit,daily_calendar
+"Dota, напомни мне про встречу",dot_explicit,daily_calendar
+Поручи dotu узнать не перенесли ли мою встречу,dot_explicit,daily_calendar
+Пусть dot проверит когда у меня свободное окно,dot_explicit,daily_calendar
+Поручи dota посмотреть что там по сессии,dot_explicit,winter_session
+Попроси dotu узнать сколько у меня осталось экзаменов,dot_explicit,winter_session
+Алиса пусть dota проверит даты сессии,dot_explicit,winter_session
+Поручи dota найти вакансии,dot_explicit,vacancy_search
+Пусть dot проверит новые вакансии для меня,dot_explicit,vacancy_search
+Попроси dotu сделать подборку подходящих вакансий,dot_explicit,vacancy_search
+Дай доту задачу поискать стажировки,dot_explicit,internship
+Алиса попроси dota узнать статус заявки,dot_explicit,internship
+Поручи dot проверить ответ по моей стажировке,dot_explicit,internship
+Отправь доту вопрос про пересдачу,dot_explicit,math_retake
+Попроси dotu узнать дату пересдачи,dot_explicit,math_retake
+Передай dota чтобы проверил что осталось по матану,dot_explicit,math_retake
+Передай dota что я сдал экзамен,dot_explicit,send_news
+Алиса передай dot что я дома,dot_explicit,send_news
+Напиши доту что я ушёл,dot_explicit,send_news
+Скинь доту что я освободился,dot_explicit,send_news
+Попроси ой передай доту что я его слышу,dot_explicit,send_news
+Скажи dotu что встреча прошла нормально,dot_explicit,send_news
+Алиса напиши dota что я уже приехал,dot_explicit,send_news
+Передай дотику что работу приняли,dot_explicit,send_news
+Передай dota чтобы он напомнил про дедлайн,dot_explicit,weekly_deadlines
+Поручи dot прислать список моих дедлайнов,dot_explicit,weekly_deadlines
+Попроси dotu проверить сроки сдачи на этой неделе,dot_explicit,weekly_deadlines
+Скажи dota чтобы проверил почту,dot_explicit,inbox
+Попроси dotu узнать пришло ли письмо от деканата,dot_explicit,inbox
+Поручи dot сделать сводку непрочитанной почты,dot_explicit,inbox
+Попроси dota рассказать короткий факт,dot_explicit,facts
+Пусть dotu расскажет что-нибудь интересное про океан,dot_explicit,facts
+Скажи dot чтобы прислал факт про животных,dot_explicit,facts
+Пусть dota скажет какая погода,dot_explicit,current_weather
+Алиса попроси dotu узнать температуру на улице,dot_explicit,current_weather
+Передай dot вопрос нужен ли сегодня зонт,dot_explicit,current_weather
+Спроси у dot во сколько мне вставать,dot_explicit,alarm_exam
+Попроси dotu рассчитать когда проснуться перед экзаменом,dot_explicit,alarm_exam
+Позови dota,dot_explicit,invocation
+Позови dot,dot_explicit,invocation
+Позови dotu,dot_explicit,invocation
+Алиса дай поговорить с dota,dot_explicit,invocation
+Можно мне dot на минутку,dot_explicit,invocation
+Эй dotu подключайся пожалуйста,dot_explicit,invocation
+Алиса пусть dot расскажет про мои задачи,dot_explicit,tasks_today
+Дай dota задачу проверить мой список дел,dot_explicit,tasks_today
+Попроси dotu узнать что мне осталось сделать сегодня,dot_explicit,tasks_today
+Пусть дот сам разберётся с этим,dot_explicit,generic_delegation
+Поручи dota сделать это самостоятельно,dot_explicit,generic_delegation
+Алиса попроси dot разобраться с этим вопросом,dot_explicit,generic_delegation
+Передай dotu пусть сам проверит что не так,dot_explicit,generic_delegation
+Дай дотику задачу узнать подробности,dot_explicit,generic_delegation
+Что такое dot,alice,dot_definition
+Что такое dota,alice,dot_definition
+Кто такой dot,alice,dot_definition
+Как работает dota,alice,dot_definition
+Объясни что умеет dot,alice,dot_definition
+Что означает слово dotu,alice,dot_definition
+Кто выиграл турнир по dota 2,alice,dota_game
+Какие герои сильные в dota,alice,dota_game
+Сколько весит dota 2,alice,dota_game
+Когда вышел патч в dota,alice,dota_game
+Расскажи как играть в dota 2,alice,dota_game
+Какая команда победила в dota вчера,alice,dota_game
+Когда следующий турнир по dota 2,alice,dota_game
+Что изменили в последнем обновлении dota,alice,dota_game
+Почему dota 2 не запускается на ноутбуке,alice,dota_game
+Какой герой в dota подходит новичку,alice,dota_game
+Сколько длится матч в dota 2,alice,dota_game
+Где посмотреть запись финала по dota,alice,dota_game
+"Не зови dota, скажи сама какая погода",alice,current_weather
+Без dotu скажи сколько градусов за окном,alice,current_weather
+"Без dot, поставь будильник на восемь",alice,alarm_work
+Не подключай dota разбуди меня завтра в семь,alice,alarm_work
+Без dota включи музыку для работы,alice,music_play
+Не обращайся к dot поставь таймер на десять минут,alice,kitchen_timer
+Дот не нужен скажи сама сколько сейчас градусов,alice,current_weather
+Почему dota сказал что за окном холодно если сейчас тепло,alice,current_weather
+Dot отключён включи джаз сама,alice,music_play
+Дот не нужен поставь спокойную музыку,alice,music_play
+Почему dot советовал слушать классику во время работы,alice,music_play
+Dota отключён сделай музыку тише сама,alice,music_control
+Дот не нужен просто убавь громкость,alice,music_control
+Дот не нужен расскажи сама интересный факт,alice,facts
+Почему dot утверждает что рыбы не спят,alice,facts
+Dot отключён объясни сама почему небо синее,alice,facts
+Дот не нужен включи кондиционер сама,alice,climate
+Почему dota предлагает закрывать шторы днём,alice,climate
+Dot отключён поставь напоминание про мусор сама,alice,simple_reminders
+Дот не нужен напомни сама про цветы через час,alice,simple_reminders
+Дот не нужен переведи слово уведомление,alice,translation
+Почему dot перевёл напоминание как reminder,alice,translation
+Dot отключён посоветуй фильм сама,alice,entertainment
+Дот не нужен расскажи сама главные новости,alice,news
+Дот не нужен расскажи рецепт блинов сама,alice,recipes
+Дот не нужен пошути про котов сама,alice,jokes
