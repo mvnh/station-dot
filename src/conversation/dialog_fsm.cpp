@@ -26,6 +26,10 @@ bool DialogFSM::is_busy_with_dot() const noexcept {
     return state_ == DialogState::WaitingForDot || state_ == DialogState::Speaking;
 }
 
+bool DialogFSM::is_in_follow_up() const noexcept {
+    return state_ == DialogState::FollowUpWindow && !active_thread_ts_.empty();
+}
+
 TapAction DialogFSM::on_double_tap(std::int64_t /*now_ms*/, bool muted) {
     if (state_ == DialogState::Speaking) {
         state_ = DialogState::Idle;

@@ -511,6 +511,7 @@ struct UniproxyProxy::Impl {
     UtteranceCallback on_utterance;
     bool suppress_dot_responses;
     BusyCheck is_busy;
+    FollowUpCheck is_in_follow_up;
     std::atomic<bool> stopped{false};
     std::mutex listener_mutex;
     int listener = -1;
@@ -530,10 +531,11 @@ struct UniproxyProxy::Impl {
     std::map<std::string, std::shared_ptr<PendingTts>> pending_tts_;
 
     Impl(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
-         UpstreamDialer dialer, UtteranceCallback on_utterance, bool suppress_dot_responses, BusyCheck is_busy)
+         UpstreamDialer dialer, UtteranceCallback on_utterance, bool suppress_dot_responses, BusyCheck is_busy,
+         FollowUpCheck is_in_follow_up)
         : listen_port(listen_port), router(router), logger(logger), dialer(std::move(dialer)),
           on_utterance(std::move(on_utterance)), suppress_dot_responses(suppress_dot_responses),
-          is_busy(std::move(is_busy)) {}
+          is_busy(std::move(is_busy)), is_in_follow_up(std::move(is_in_follow_up)) {}
 
     ~Impl() { if (listener >= 0) ::close(listener); }
 
@@ -704,18 +706,21 @@ struct UniproxyProxy::Impl {
             } else if (frame.opcode == WsFrameOpcode::Text) {
                 const auto info = parse_uniproxy_directive(frame.payload);
                 if (intercept_tts(frame, info ? &*info : nullptr)) return true;
+                const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    Clock::now().time_since_epoch()).count();
                 if (info && info->final_asr_utterance) {
                     if (suppress_dot_responses && is_busy && is_busy()) {
                         logger.info("proxy", "Busy with Dot; suppressing wake-word utterance=" + *info->final_asr_utterance);
-                        tracker.suppress_ref(info->ref_message_id);
+                        tracker.suppress_ref(info->ref_message_id, now_ms, 5000);
                         return false; // maind still needs ASR.Result to leave listening cleanly.
                     }
-                    const auto decision = router.route(*info->final_asr_utterance);
+                    const bool follow_up = is_in_follow_up && is_in_follow_up();
+                    const auto decision = router.route(*info->final_asr_utterance, follow_up);
                     logger.info("proxy", std::string("route=") + (decision.target == RouteTarget::Dot ? "Dot" : "Alice") +
                                 " utterance=" + *info->final_asr_utterance + " forwarded_text=" + decision.forwarded_text +
                                 " reason=" + decision.reason);
                     if (suppress_dot_responses && decision.target == RouteTarget::Dot) {
-                        tracker.suppress_ref(info->ref_message_id);
+                        tracker.suppress_ref(info->ref_message_id, now_ms, 5000);
                     }
                     try {
                         if (on_utterance) on_utterance(decision);
@@ -723,7 +728,7 @@ struct UniproxyProxy::Impl {
                         logger.warn("proxy", "utterance observer failed; continuing relay");
                     }
                 }
-                if (suppress_dot_responses && info && tracker.should_suppress_text(*info)) {
+                if (suppress_dot_responses && info && tracker.should_suppress_text(*info, now_ms)) {
                     logger.debug("proxy", "suppressed directive ns=" + info->ns + " name=" + info->name);
                     return true;
                 }
@@ -809,9 +814,10 @@ struct UniproxyProxy::Impl {
 
 UniproxyProxy::UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
                              UpstreamDialer upstream_dialer, UtteranceCallback on_utterance,
-                             bool suppress_dot_responses, BusyCheck is_busy)
+                             bool suppress_dot_responses, BusyCheck is_busy, FollowUpCheck is_in_follow_up)
     : impl_(std::make_unique<Impl>(listen_port, router, logger, std::move(upstream_dialer),
-                                   std::move(on_utterance), suppress_dot_responses, std::move(is_busy))) {}
+                                   std::move(on_utterance), suppress_dot_responses, std::move(is_busy),
+                                   std::move(is_in_follow_up))) {}
 
 UniproxyProxy::~UniproxyProxy() { stop(); }
 

@@ -325,6 +325,20 @@ void tracks_led_mute_and_playback() {
     require(fake.stop_count == 2, "fake must count every stop");
 }
 
+void trigger_listening_respects_mute() {
+    hardware::FakeHardware fake;
+    hardware::IHardware& boundary = fake;
+    require(fake.trigger_listening_count == 0, "fake must start without listening triggers");
+    require(boundary.trigger_listening() && fake.trigger_listening_count == 1,
+            "unmuted listening trigger must succeed and increment the count");
+    fake.muted = true;
+    require(!boundary.trigger_listening(), "muted listening trigger must fail");
+    require(fake.trigger_listening_count == 1, "muted listening trigger must not increment the count");
+    fake.muted = false;
+    require(boundary.trigger_listening() && fake.trigger_listening_count == 2,
+            "listening must resume and increment the count after unmuting");
+}
+
 } // namespace
 
 int main() {
@@ -332,7 +346,8 @@ int main() {
         {"HttpSpeechClient.SynthesizesWavAndTranscribesOverLoopback", synthesizes_wav_and_transcribes_over_loopback},
         {"HttpSpeechClient.HandlesChunkingAndRejectsInvalidResponses", handles_chunking_and_rejects_invalid_responses},
         {"DoubleTapDetector.DetectsWithinWindowAndResetsAfterMatch", detects_within_window_and_resets_after_match},
-        {"FakeHardware.TracksLedMuteAndPlayback", tracks_led_mute_and_playback}
+        {"FakeHardware.TracksLedMuteAndPlayback", tracks_led_mute_and_playback},
+        {"FakeHardware.TriggerListeningRespectsMute", trigger_listening_respects_mute},
     };
     int failures = 0;
     for (const auto& [name, run] : tests) {

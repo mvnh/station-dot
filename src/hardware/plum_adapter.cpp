@@ -45,7 +45,7 @@ void set_ring_trigger(const std::string& led_root, std::string_view trigger_name
     }
 }
 
-// A closed aplay pipe must not terminate the daemon. Block SIGPIPE only on this
+// A closed child stdin pipe must not terminate the daemon. Block SIGPIPE only on this
 // writer thread, consume a newly generated signal, then restore its old mask.
 class PipeSignalGuard {
 public:
@@ -182,6 +182,74 @@ void PlumAdapter::animate_leds() {
 }
 
 bool PlumAdapter::is_muted() const { return muted_.load(); }
+
+bool PlumAdapter::trigger_listening() {
+    if (is_muted()) return false;
+    std::lock_guard trigger_lock(trigger_mutex_);
+    if (is_muted()) return false;
+    int pipe_fds[2];
+    if (::pipe(pipe_fds) < 0) return false;
+    Fd input(pipe_fds[0]);
+    Fd output(pipe_fds[1]);
+    if (::fcntl(input.get(), F_SETFD, FD_CLOEXEC) < 0 ||
+        ::fcntl(output.get(), F_SETFD, FD_CLOEXEC) < 0) return false;
+    const auto child = ::fork();
+    if (child == 0) {
+        if (input.get() != STDIN_FILENO) {
+            if (::dup2(input.get(), STDIN_FILENO) < 0) ::_exit(126);
+            ::close(input.get());
+        } else {
+            if (::fcntl(STDIN_FILENO, F_SETFD, 0) < 0) ::_exit(126);
+        }
+        ::close(output.get());
+        const int null_fd = ::open("/dev/null", O_WRONLY);
+        if (null_fd < 0 || ::dup2(null_fd, STDOUT_FILENO) < 0 ||
+            ::dup2(null_fd, STDERR_FILENO) < 0) ::_exit(126);
+        if (null_fd > STDERR_FILENO) ::close(null_fd);
+        char path[] = "/system/vendor/quasar/maind";
+        char cli[] = "--cli";
+        char library_path[] = "LD_LIBRARY_PATH=/system/vendor/quasar/libs";
+        char search_path[] = "PATH=/usr/bin:/bin";
+        char* argv[] = {path, cli, nullptr};
+        char* envp[] = {library_path, search_path, nullptr};
+        ::execve(path, argv, envp);
+        ::_exit(127);
+    }
+    if (child < 0) return false;
+    input.close();
+    bool started = false;
+    {
+        PipeSignalGuard signals;
+        const auto write_command = [&](const char* command) {
+            if (!signals.valid()) return false;
+            ssize_t written;
+            do { written = ::write(output.get(), command, 2); } while (written < 0 && errno == EINTR);
+            return written == 2;
+        };
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        if (!is_muted()) started = write_command("s\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        (void)write_command("x\n");
+        output.close();
+    }
+    int status = 0;
+    const auto wait_for_exit = [&](int timeout_ms) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            if (wait_child(child, status, WNOHANG) != 0) return true;
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    };
+    if (!wait_for_exit(1500)) {
+        ::kill(child, SIGTERM);
+        if (!wait_for_exit(200)) {
+            ::kill(child, SIGKILL);
+            wait_child(child, status, 0);
+        }
+    }
+    return started;
+}
 
 bool PlumAdapter::play_wav(std::string_view wav_bytes) {
     std::lock_guard playback_lock(playback_mutex_);

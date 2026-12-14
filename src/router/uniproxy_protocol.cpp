@@ -154,11 +154,12 @@ std::optional<UniproxyDirectiveInfo> parse_uniproxy_directive(std::string_view j
 
 SuppressionTracker::SuppressionTracker(std::size_t max_tracked) : max_tracked_(max_tracked) {}
 
-void SuppressionTracker::suppress_ref(std::string_view ref_message_id) {
+void SuppressionTracker::suppress_ref(std::string_view ref_message_id, std::int64_t now_ms, int window_ms) {
+    if (now_ms > 0) suppress_tts_until_ms_ = now_ms + window_ms;
     if (!ref_message_id.empty()) remember(suppressed_refs_, ref_order_, std::string(ref_message_id), max_tracked_);
 }
 
-bool SuppressionTracker::should_suppress_text(const UniproxyDirectiveInfo& info) {
+bool SuppressionTracker::should_suppress_text(const UniproxyDirectiveInfo& info, std::int64_t now_ms) {
     if (info.is_stream_control && info.has_stream_id) {
         if (suppressed_streams_.erase(info.stream_id) == 0) return false;
         std::erase(stream_order_, info.stream_id);
@@ -166,6 +167,10 @@ bool SuppressionTracker::should_suppress_text(const UniproxyDirectiveInfo& info)
     }
     // maind must see ASR completion to leave its listening state.
     if (info.ns == "ASR") return false;
+    if (now_ms > 0 && now_ms < suppress_tts_until_ms_ && info.ns == "TTS") {
+        if (info.has_stream_id) remember(suppressed_streams_, stream_order_, info.stream_id, max_tracked_);
+        return true;
+    }
     if (!info.ref_message_id.empty() && suppressed_refs_.contains(info.ref_message_id)) {
         if (info.has_stream_id) remember(suppressed_streams_, stream_order_, info.stream_id, max_tracked_);
         return true;

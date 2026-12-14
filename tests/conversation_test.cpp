@@ -48,30 +48,60 @@ void mute_blocks_start_listening_but_allows_interrupting_speech() {
 
 void tracks_multi_message_thread_and_expires_follow_up_window() {
     DialogFSM fsm;
+    require(!fsm.is_in_follow_up(), "idle must not be a follow-up window");
     require(fsm.on_double_tap(1000, false) == TapAction::StartListening &&
             fsm.state() == DialogState::Listening, "unmuted double tap must start listening");
     fsm.on_speech_posted("1700000001.000100");
     require(fsm.state() == DialogState::WaitingForDot && fsm.active_thread_ts() == "1700000001.000100",
             "posted speech must establish the active thread");
+    require(!fsm.is_in_follow_up(), "waiting with an active thread must not be a follow-up window");
     bridge::SpokenSegment first;
     first.thread_ts = "1700000001.000100";
     first.text = "First reply";
     require(fsm.on_dot_segment(first) && fsm.state() == DialogState::Speaking,
             "first reply must start speaking");
+    require(!fsm.is_in_follow_up(), "speaking with an active thread must not be a follow-up window");
     fsm.on_speaking_finished(3000);
-    require(fsm.state() == DialogState::FollowUpWindow, "first reply must open follow-up window");
+    require(fsm.state() == DialogState::FollowUpWindow && fsm.is_in_follow_up(),
+            "first reply must open follow-up window with an active thread");
     bridge::SpokenSegment second = first;
     second.text = "Second reply";
     require(fsm.on_dot_segment(second) && fsm.state() == DialogState::Speaking &&
             fsm.active_thread_ts() == first.thread_ts, "second reply must keep the active thread");
     fsm.on_speaking_finished(5000);
-    require(fsm.state() == DialogState::FollowUpWindow, "completion must open follow-up window");
-    fsm.on_tick(14999);
-    require(fsm.state() == DialogState::FollowUpWindow && fsm.active_thread_ts() == first.thread_ts,
-            "thread must survive until follow-up deadline");
-    fsm.on_tick(15000);
-    require(fsm.state() == DialogState::Idle && fsm.active_thread_ts().empty(),
-            "follow-up deadline must return idle and clear thread");
+    require(fsm.state() == DialogState::FollowUpWindow && fsm.is_in_follow_up(),
+            "completion must reopen follow-up window");
+    fsm.on_tick(19999);
+    require(fsm.state() == DialogState::FollowUpWindow && fsm.is_in_follow_up() &&
+            fsm.active_thread_ts() == first.thread_ts, "thread must survive until the 15 second follow-up deadline");
+    fsm.on_tick(20000);
+    require(fsm.state() == DialogState::Idle && !fsm.is_in_follow_up() && fsm.active_thread_ts().empty(),
+            "15 second follow-up deadline must return idle and clear thread");
+
+    first.thread_ts.clear();
+    require(fsm.on_dot_segment(first), "unthreaded reply must still start speaking");
+    fsm.on_speaking_finished(40000);
+    require(fsm.state() == DialogState::FollowUpWindow && !fsm.is_in_follow_up(),
+            "follow-up routing must require an active thread");
+}
+
+void preserves_root_thread_across_follow_up_turns_and_clears_on_error() {
+    DialogFSM fsm;
+    fsm.on_speech_posted("1700000001.000100", 1000);
+    bridge::SpokenSegment segment;
+    segment.text = "Reply 1";
+    segment.thread_ts = "1700000001.000100";
+    require(fsm.on_dot_segment(segment), "first reply must start speaking");
+    fsm.on_speaking_finished(2000);
+    require(fsm.is_in_follow_up() && fsm.active_thread_ts() == "1700000001.000100",
+            "completed reply must open follow-up with the root thread");
+    fsm.on_speech_posted("1700000002.000200", 3000);
+    require(fsm.active_thread_ts() == "1700000001.000100",
+            "follow-up post must preserve the root thread rather than use its reply timestamp");
+    fsm.on_error();
+    fsm.reset_to_idle();
+    require(fsm.state() == DialogState::Idle && !fsm.is_in_follow_up() && fsm.active_thread_ts().empty(),
+            "reset after error must clear follow-up and the root thread");
 }
 
 void busy_with_dot_and_waiting_timeout_fails_open_to_idle() {
@@ -232,6 +262,7 @@ int main() {
         {"HandoffPhraseSelector.RotatesThroughAllThreeRussianPhrases", rotates_through_all_three_russian_phrases},
         {"DialogFSM.MuteBlocksStartListeningButAllowsInterruptingSpeech", mute_blocks_start_listening_but_allows_interrupting_speech},
         {"DialogFSM.TracksMultiMessageThreadAndExpiresFollowUpWindow", tracks_multi_message_thread_and_expires_follow_up_window},
+        {"DialogFSM.PreservesRootThreadAcrossFollowUpTurnsAndClearsOnError", preserves_root_thread_across_follow_up_turns_and_clears_on_error},
         {"DialogFSM.BusyWithDotAndWaitingTimeoutFailsOpenToIdle", busy_with_dot_and_waiting_timeout_fails_open_to_idle},
         {"DialogFSM.MapsStatesToExpectedLeds", maps_states_to_expected_leds},
         {"DialogFSM.HandlesEmptySegmentsErrorsAndFollowUpTaps", handles_empty_segments_errors_and_follow_up_taps},

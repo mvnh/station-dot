@@ -182,6 +182,9 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                                 std::move(dialer), [&](const router::RouteDecision& decision) {
         if (decision.target == router::RouteTarget::Dot && !decision.forwarded_text.empty()) {
             post_queue.push(DotPostRequest{decision.forwarded_text, decision.source});
+        } else if (decision.target == router::RouteTarget::Alice && decision.reason == "follow-up exit") {
+            std::lock_guard lock(fsm_mutex);
+            fsm.reset_to_idle();
         }
     }, /*suppress_dot_responses=*/true, [&] {
         std::lock_guard lock(fsm_mutex);
@@ -192,6 +195,10 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
             hw.set_led(hardware::LedState::Off);
         }
         return fsm.is_busy_with_dot();
+    }, [&] {
+        std::lock_guard lock(fsm_mutex);
+        fsm.on_tick(now_ms());
+        return fsm.is_in_follow_up();
     });
     hw.set_led(hardware::LedState::Off);
     int exit_code = 0;
@@ -225,11 +232,21 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                     }
                 }
                 const bool played = should_play && hw.play_wav(tts.wav_bytes);
+                bool should_trigger_listening = false;
                 {
                     std::lock_guard lock(fsm_mutex);
                     if (played) fsm.on_speaking_finished(now_ms());
                     else fsm.reset_to_idle();
                     hw.set_led(hardware::LedState::Off);
+                    should_trigger_listening = played && !stop_requested.load() && !hw.is_muted() &&
+                                               speech_queue.size() == 0 && fsm.is_in_follow_up();
+                }
+                if (should_trigger_listening) {
+                    if (hw.trigger_listening()) {
+                        logger.info("tandem", "Triggered wake-wordless follow-up listening");
+                    } else {
+                        logger.warn("tandem", "Failed to trigger follow-up listening");
+                    }
                 }
             }
         });
@@ -259,6 +276,7 @@ int run(const dot_station::core::Config& cfg, dot_station::core::Logger& logger)
                         fsm.on_waiting_for_dot(now_ms());
                         hw.set_led(hardware::LedState::WaitingForDot);
                     }
+                    // Explicit Dot requests and follow-up continuations use only the soft chime.
                     std::string_view feedback_wav = chime;
                     if (request->source == router::RouteSource::Classifier) {
                         const std::string phrase(handoff_phrases.next());

@@ -31,12 +31,14 @@ public:
 using UpstreamDialer = std::function<std::unique_ptr<IProxyWsLink>(std::string_view request_path)>;
 using UtteranceCallback = std::function<void(const RouteDecision& decision)>;
 using BusyCheck = std::function<bool()>;
+using FollowUpCheck = std::function<bool()>;
 
 class UniproxyProxy {
 public:
     UniproxyProxy(std::uint16_t listen_port, IntentRouter& router, core::Logger& logger,
                   UpstreamDialer upstream_dialer, UtteranceCallback on_utterance = {},
-                  bool suppress_dot_responses = false, BusyCheck is_busy = {});
+                  bool suppress_dot_responses = false, BusyCheck is_busy = {},
+                  FollowUpCheck is_in_follow_up = {});
     ~UniproxyProxy();
 
     bool start();

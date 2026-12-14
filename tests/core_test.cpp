@@ -116,7 +116,7 @@ void config_accepts_user_token_from_toml_and_env() {
 
 void config_speech_voice_defaults_validates_and_allows_optional_server() {
     const auto defaults = parse_config_toml(valid_toml());
-    require(defaults.ok() && defaults.config->tts_voice == "ermil", "TTS voice must default to ermil");
+    require(defaults.ok() && defaults.config->tts_voice == "ermil.gpu", "TTS voice must default to ermil.gpu");
     const std::string speech = "[speech]\n tts_voice = \"Voice_2.test-1\"\n";
     const auto custom = parse_config_toml(replacing(valid_toml(), "[speech]", speech));
     require(custom.ok() && custom.config->tts_voice == "Voice_2.test-1", "custom TTS voice must parse");
@@ -134,7 +134,7 @@ void config_speech_voice_defaults_validates_and_allows_optional_server() {
             replacing(valid_toml(), "server_url = \"http://192.168.1.10:8088\"", ""),
             replacing(valid_toml(), "[speech]\n server_url = \"http://192.168.1.10:8088\"", "")}) {
         const auto parsed = parse_config_toml(input);
-        require(parsed.ok() && parsed.config->speech_server_url.empty() && parsed.config->tts_voice == "ermil",
+        require(parsed.ok() && parsed.config->speech_server_url.empty() && parsed.config->tts_voice == "ermil.gpu",
                 "empty/omitted server URL or speech section must allow native TTS");
     }
 }

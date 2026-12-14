@@ -106,29 +106,68 @@ void matches_explicit_dot_triggers_and_strips_prefix() {
         {"ДОТ: ЁЖИК", "ЁЖИК"},
         {"дот проверь почту", "проверь почту"},
         {"Алиса. поручи доту: Задачу", "Задачу"},
-        {"алиса\tдот, Задачу", "Задачу"}
+        {"алиса\tдот, Задачу", "Задачу"},
+        {"ДОТОМ", "ДОТОМ"},
+        {"Алисада дот, проверь", "проверь"},
+        {"дот-проверь", "проверь"},
+        {"дот", "дот"},
+        {"  Алиса, поручи Доту: -  ", "поручи Доту: -"},
+        {"Спроси у Дота", "Спроси у Дота"},
+        {"Дот,", "Дот,"}
     };
     for (const auto& [text, payload] : examples) {
         const auto decision = router.route(text);
         require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
                 "explicit Dot trigger must win even over household phrases");
         require(decision.forwarded_text == payload, "trigger must be stripped without changing payload case");
-        require(decision.reason == "explicit dot trigger", "explicit Dot reason must match");
+        require(decision.reason == "explicit dot mention", "explicit Dot reason must match");
     }
     require(classifier.call_count == 0, "explicit Dot triggers must bypass classifier");
-    for (const auto text : {"дотянуться до полки", "ДОТОМ", "Алисада дот, проверь", "дот-проверь", "дот"}) {
-        const auto decision = router.route(text);
-        require(decision.source == RouteSource::Classifier, "unrelated words must not match Dot or wake-word prefixes");
-    }
-    for (const auto text : {"  Алиса, поручи Доту: -  ", "Спроси у Дота", "Дот,"}) {
-        const auto decision = router.route(text);
-        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::FailOpenDefault &&
-                decision.reason == "empty dot payload", "empty explicit Dot payload must fail open");
-    }
     const auto empty = router.route(" \t\r\n\v\f ");
     require(empty.target == RouteTarget::Alice && empty.source == RouteSource::FailOpenDefault &&
             empty.forwarded_text.empty() && empty.reason == "empty utterance", "whitespace must fail open empty");
-    require(classifier.call_count == 5, "empty payloads and utterances must bypass classifier");
+    require(classifier.call_count == 0, "explicit mentions and empty utterances must bypass classifier");
+}
+
+void matches_flexible_dot_mentions_without_false_positives() {
+    FakeClassifier classifier;
+    classifier.result = {true, RouteTarget::Alice, "general"};
+    IntentRouter router(&classifier);
+    const std::vector<std::pair<std::string, std::string>> examples{
+        {"Алиса, порычи доту рассказать смешной анекдот", "рассказать смешной анекдот"},
+        {"Пусть Дот проверит мои оценки", "проверит мои оценки"},
+        {"Скажи там Доту, чтобы он напомнил про лабу", "он напомнил про лабу"},
+        {"Расскажи факт, Дот", "Расскажи факт, Дот"},
+        {"  Алиса, Расскажи факт, Дот  ", "Расскажи факт, Дот"},
+        {"Поговори с Дотом: пожалуйста, пусть Проверит Ёлку и API", "Проверит Ёлку и API"},
+        {"Дота - чтоб Проверил", "Проверил"},
+        {"Доте, плиз: Ответь", "Ответь"},
+        {"Дотик чтобы Проверил", "Проверил"},
+        {"Дотику, пожалуйста", "Дотику, пожалуйста"},
+        {"Дот, чтобыстро Проверить", "чтобыстро Проверить"},
+        {"Включи свет, Дот", "Включи свет, Дот"}
+    };
+    for (const auto& [text, payload] : examples) {
+        const auto decision = router.route(text);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
+                "standalone Dot mentions anywhere must bypass household rules and classifier");
+        require(decision.forwarded_text == payload && !decision.forwarded_text.empty(),
+                "Dot suffix must strip fillers, preserve case, and fall back to the wake-stripped utterance");
+    }
+    for (const auto boundary : {" ", "\t", "\n", ",", ":", ".", "!", "?", ";", "-", "(", ")"}) {
+        const auto text = std::string("Скажи") + boundary + "Дот" + boundary + "Проверь";
+        const auto decision = router.route(text);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::ExplicitDotRule,
+                "each allowed ASCII boundary must delimit a Dot mention on both sides");
+    }
+    require(classifier.call_count == 0, "flexible Dot mentions must bypass classifier");
+    for (const auto text : {"Расскажи анекдот", "дотянуться до полки", "дотерпеть", "методот",
+                            "Дотиком", "дотуже", "xдот", "дотx", "1дот", "дот1"}) {
+        const auto decision = router.route(text);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::Classifier,
+                "embedded Dot substrings must not become explicit Dot mentions");
+    }
+    require(classifier.call_count == 10, "unrelated words must reach the classifier");
 }
 
 void fast_paths_household_commands_to_alice_without_calling_classifier() {
@@ -148,6 +187,42 @@ void fast_paths_household_commands_to_alice_without_calling_classifier() {
     for (const auto text : {"стопка книг", "тишеход", "продолжительность", "громчеMusic"}) {
         require(router.route(text).source == RouteSource::Classifier, "household command prefix needs a word boundary");
     }
+}
+
+void continues_active_dot_follow_up_and_respects_exit_and_household() {
+    FakeClassifier classifier;
+    classifier.result = {true, RouteTarget::Alice, "general"};
+    IntentRouter router(&classifier);
+    for (const auto text : {"А подробнее?", "Расскажи ещё один", "почему", "Алиса, а подробнее?",
+                            "вселенная", "всегда", "покажи пример", "спасибочки"}) {
+        const auto decision = router.route(text, true);
+        require(decision.target == RouteTarget::Dot && decision.source == RouteSource::FollowUpContinuation,
+                "active follow-up must continue with Dot without the classifier");
+        require(decision.forwarded_text == text && decision.reason == "follow-up window",
+                "follow-up must preserve original text and report its reason");
+    }
+    for (const auto text : {"Включи свет", "Алиса, какая погода", "хватит"}) {
+        const auto decision = router.route(text, true);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
+                decision.reason == "household fast-path", "household rules must precede follow-up continuation");
+    }
+    for (const auto text : {"Спасибо", "БЛАГОДАРЮ", "Всё", "Все", "Пока", "Отбой", "Не надо", "Достаточно",
+                            "АЛИСА, СПАСИБО!", "спасибо за ответ", "не надо, спасибо", "всё!"}) {
+        const auto decision = router.route(text, true);
+        require(decision.target == RouteTarget::Alice && decision.source == RouteSource::ExplicitAliceRule &&
+                decision.reason == "follow-up exit", "closing phrase must exit follow-up through Alice");
+        require(decision.forwarded_text == text, "follow-up exit must preserve original text");
+    }
+    const auto trimmed = router.route("  А подробнее? \n", true);
+    require(trimmed.forwarded_text == "А подробнее?", "follow-up forwarding must trim whitespace");
+    const auto explicit_dot = router.route("Дот, спасибо", true);
+    require(explicit_dot.target == RouteTarget::Dot && explicit_dot.source == RouteSource::ExplicitDotRule &&
+            explicit_dot.forwarded_text == "спасибо", "explicit Dot mention must precede follow-up exit rules");
+    require(classifier.call_count == 0, "follow-up continuation, exits and Layer 1 must bypass classifier");
+
+    const auto inactive = IntentRouter{}.route("А подробнее?", false);
+    require(inactive.target == RouteTarget::Alice && inactive.source == RouteSource::FailOpenDefault,
+            "without an active follow-up or classifier ambiguous utterances must fail open to Alice");
 }
 
 void delegates_ambiguous_queries_to_classifier() {
@@ -502,6 +577,39 @@ void parses_directive_metadata_and_rejects_invalid_stream_ids() {
                            R"({"directive":{"header":[]}})", R"({"streamcontrol":null})"}) {
         require(!parse_uniproxy_directive(text), "invalid envelopes must fail open without throwing");
     }
+}
+
+void suppresses_different_ref_id_tts_within_window_and_expires_after() {
+    SuppressionTracker tracker;
+    tracker.suppress_ref("ref-1", /*now_ms=*/1000, /*window_ms=*/5000);
+    const auto speak = parse_uniproxy_directive(
+        R"({"directive":{"header":{"namespace":"TTS","name":"Speak","refMessageId":"ref-OTHER","streamId":55},"payload":{}}})");
+    require(speak.has_value(), "different-ref TTS.Speak must parse");
+    require(tracker.should_suppress_text(*speak, 2500),
+            "different-ref TTS.Speak within the five-second window must be suppressed");
+    const std::string binary = std::string("\x00\x00\x00\x37", 4) + "audio";
+    require(tracker.should_suppress_binary(binary), "window-suppressed TTS must register stream 55 for binary suppression");
+    auto info = *speak;
+    info.has_stream_id = false;
+    info.name = "Timings";
+    require(tracker.should_suppress_text(info, 5999), "window must suppress TTS.Timings through its last millisecond");
+    require(!tracker.should_suppress_text(info), "default zero time must retain reference-only suppression");
+    info.ns = "ASR";
+    require(!tracker.should_suppress_text(info, 2500), "window must preserve ASR completion");
+    info.ns = "Vins";
+    require(!tracker.should_suppress_text(info, 2500), "window must not suppress unrelated non-TTS directives");
+    info.ns = "TTS";
+    info.name = "Speak";
+    info.ref_message_id = "ref-LATER";
+    require(!tracker.should_suppress_text(info, 6500), "different-ref TTS after five seconds must pass through");
+    require(!tracker.should_suppress_text(info, 6000), "suppression window must expire at its exact deadline");
+    require(tracker.should_suppress_binary(binary), "expiry must not release audio from an already suppressed stream");
+    info.ref_message_id = "ref-1";
+    require(tracker.should_suppress_text(info, 6500), "reference suppression must remain active after window expiry");
+    tracker.suppress_ref("ref-2", 7000);
+    info.ref_message_id = "ref-NEW";
+    require(tracker.should_suppress_text(info, 11999) && !tracker.should_suppress_text(info, 12000),
+            "a later Dot or busy turn must open a fresh default five-second window");
 }
 
 void bounds_suppression_refs_and_streams_in_fifo_order() {
@@ -929,7 +1037,7 @@ void suppresses_dot_reply_end_to_end_when_enabled() {
         const Fd client(connect_proxy(proxy.bound_port()));
         proxy_handshake(client.get());
         const std::string asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-1"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Поручи доту проверить почту"}]}}})";
-        const std::string tts = R"({"directive":{"header":{"namespace":"TTS","name":"Speak","refMessageId":"ref-1","streamId":3},"payload":{}}})";
+        const std::string tts = R"({"directive":{"header":{"namespace":"TTS","name":"Speak","refMessageId":"ref-OTHER","streamId":3},"payload":{}}})";
         const std::string binary = std::string("\x00\x00\x00\x03", 4) + "audio";
         const std::string alice = R"({"directive":{"header":{"namespace":"Vins","name":"VinsResponse","refMessageId":"ref-2"},"payload":{}}})";
         state->push({WsFrameOpcode::Text, asr});
@@ -977,7 +1085,7 @@ void suppresses_accidental_wake_word_while_busy_with_dot() {
         const std::string binary = std::string("\x00\x00\x00\x09", 4) + "audio";
         state->push({WsFrameOpcode::Text, busy_asr});
         state->push({WsFrameOpcode::Text, busy_vins});
-        state->push({WsFrameOpcode::Text, tts_speak("ref-busy", 9)});
+        state->push({WsFrameOpcode::Text, tts_speak("ref-busy-OTHER", 9)});
         state->push({WsFrameOpcode::Binary, binary});
         state->push({WsFrameOpcode::Text, R"({"streamcontrol":{"streamId":9}})"});
         state->push({WsFrameOpcode::Pong, "busy barrier"});
@@ -1005,11 +1113,15 @@ void synthesizes_tts_via_active_upstream_without_leaking_frames_to_client() {
     std::ostringstream logs;
     core::Logger logger(logs);
     IntentRouter router;
-    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); });
+    UniproxyProxy proxy(0, router, logger, [state](std::string_view) { return std::make_unique<FakeWsLink>(state); },
+                        {}, /*suppress_dot_responses=*/true);
     require(proxy.start(), "TTS proxy must start on loopback");
     ProxyRunner runner(proxy);
     const Fd client(connect_proxy(proxy.bound_port()));
     proxy_handshake(client.get());
+    const std::string dot_asr = R"({"directive":{"header":{"namespace":"ASR","name":"Result","refMessageId":"ref-dot"},"payload":{"endOfUtt":true,"recognition":[{"normalized":"Дот, проверь почту"}]}}})";
+    state->push({WsFrameOpcode::Text, dot_asr});
+    expect_server_frame(client.get(), 1, dot_asr);
     auto synthesis = std::async(std::launch::async, [&] { return proxy.synthesize_tts("Привет", "zahar", 2000); });
     state->wait_for_sent(1);
     std::string message_id;
@@ -1231,13 +1343,16 @@ int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
         {"LocalWeightedClassifier.RoutesPersonalAndAgenticQueriesToDotAndGeneralToAlice", routes_personal_and_agentic_queries_to_dot_and_general_to_alice},
         {"IntentRouter.MatchesExplicitDotTriggersAndStripsPrefix", matches_explicit_dot_triggers_and_strips_prefix},
+        {"IntentRouter.MatchesFlexibleDotMentionsWithoutFalsePositives", matches_flexible_dot_mentions_without_false_positives},
         {"IntentRouter.FastPathsHouseholdCommandsToAliceWithoutCallingClassifier", fast_paths_household_commands_to_alice_without_calling_classifier},
+        {"IntentRouter.ContinuesActiveDotFollowUpAndRespectsExitAndHousehold", continues_active_dot_follow_up_and_respects_exit_and_household},
         {"IntentRouter.DelegatesAmbiguousQueriesToClassifier", delegates_ambiguous_queries_to_classifier},
         {"IntentRouter.FailsOpenToAliceOnClassifierErrorOrTimeout", fails_open_to_alice_on_classifier_error_or_timeout},
         {"HttpRouteClassifier.ParsesValidJsonAndFailsOpenOnMalformedOrSlowServer", parses_valid_json_and_fails_open_on_malformed_or_slow_server},
         {"HttpRouteClassifier.RejectsInvalidEndpointsAndBoundsHttpTimeouts", rejects_invalid_endpoints_and_bounds_http_timeouts},
         {"UniproxyInspector.ExtractsFinalAsrUtteranceAndIgnoresPartial", extracts_final_asr_utterance_and_ignores_partial},
         {"UniproxySuppression.DropsDotVinsAndBinaryTtsWhilePreservingAsrAndAlice", drops_dot_vins_and_binary_tts_while_preserving_asr_and_alice},
+        {"UniproxySuppression.SuppressesDifferentRefIdTtsWithinWindowAndExpiresAfter", suppresses_different_ref_id_tts_within_window_and_expires_after},
         {"UniproxySuppression.ParsesDirectiveMetadataAndRejectsInvalidStreamIds", parses_directive_metadata_and_rejects_invalid_stream_ids},
         {"UniproxySuppression.BoundsSuppressionRefsAndStreamsInFifoOrder", bounds_suppression_refs_and_streams_in_fifo_order},
         {"UniproxyTts.GeneratesValidRfc4122UuidV4", generates_valid_rfc4122_uuid_v4},

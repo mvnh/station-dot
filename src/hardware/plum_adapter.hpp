@@ -27,6 +27,7 @@ public:
     bool is_muted() const override;
     bool play_wav(std::string_view wav_bytes) override;
     void stop_playback() override;
+    bool trigger_listening() override;
     void poll_input_events(const std::function<void()>& on_double_tap,
                            const std::function<bool()>& stop_requested);
 
@@ -46,6 +47,7 @@ private:
     bool led_stop_ = false;
     std::thread led_thread_;
     std::mutex playback_mutex_;
+    std::mutex trigger_mutex_;
     std::mutex pid_mutex_;
     pid_t pid_ = -1;
 };

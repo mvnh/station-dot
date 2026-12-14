@@ -46,7 +46,7 @@ bool payload_separator(unsigned char c) {
 }
 
 bool word_boundary(unsigned char c) {
-    // Non-ASCII bytes may belong to a Cyrillic word and must not terminate a prefix.
+    // Non-ASCII bytes may belong to a Cyrillic word and are not word boundaries.
     return whitespace(c) || c == ',' || c == ':' || c == '.' || c == '!' ||
            c == '?' || c == ';' || c == '-' || c == '(' || c == ')';
 }
@@ -56,7 +56,7 @@ bool word_boundary(unsigned char c) {
 IntentRouter::IntentRouter(IRouteClassifier* classifier, int classifier_timeout_ms)
     : classifier_(classifier), classifier_timeout_ms_(std::clamp(classifier_timeout_ms, 50, 800)) {}
 
-RouteDecision IntentRouter::route(std::string_view utterance) const {
+RouteDecision IntentRouter::route(std::string_view utterance, bool in_follow_up) const {
     const auto trimmed = trim(utterance);
     if (trimmed.empty()) return {RouteTarget::Alice, RouteSource::FailOpenDefault, "", "empty utterance"};
     const auto folded = lower(trimmed);
@@ -68,24 +68,31 @@ RouteDecision IntentRouter::route(std::string_view utterance) const {
         while (!matched.empty() && wake_separator(matched.front())) matched.remove_prefix(1);
     }
 
-    constexpr std::array<std::string_view, 7> dot_triggers{
-        "поручи доту", "попроси дота", "спроси у дота", "передай доту", "скажи доту", "напомни доту", "дот"
+    constexpr std::array<std::string_view, 7> dot_forms{
+        "дот", "дота", "доту", "дотом", "доте", "дотик", "дотику"
     };
-    for (const auto trigger : dot_triggers) {
-        if (!matched.starts_with(trigger)) continue;
-        if (trigger == "дот") {
-            if (matched.size() <= trigger.size()) continue;
-            const auto next = matched[trigger.size()];
-            if (next != ',' && next != ':' && next != ' ') continue;
+    constexpr std::array<std::string_view, 5> fillers{"чтобы", "чтоб", "пусть", "пожалуйста", "плиз"};
+    for (std::size_t pos = 0; pos < matched.size(); ++pos) {
+        if (pos > 0 && !word_boundary(matched[pos - 1])) continue;
+        for (const auto form : dot_forms) {
+            if (!matched.substr(pos).starts_with(form)) continue;
+            const auto end = pos + form.size();
+            if (end < matched.size() && !word_boundary(matched[end])) continue;
+            auto suffix = matched.substr(end);
+            while (true) {
+                while (!suffix.empty() && payload_separator(suffix.front())) suffix.remove_prefix(1);
+                const auto filler = std::find_if(fillers.begin(), fillers.end(), [&](auto word) {
+                    return suffix.starts_with(word) &&
+                           (suffix.size() == word.size() || word_boundary(suffix[word.size()]));
+                });
+                if (filler == fillers.end()) break;
+                suffix.remove_prefix(filler->size());
+            }
+            const auto payload = suffix.empty() ? matched : suffix;
+            const auto offset = static_cast<std::size_t>(payload.data() - folded.data());
+            return {RouteTarget::Dot, RouteSource::ExplicitDotRule, std::string(trimmed.substr(offset)),
+                    "explicit dot mention"};
         }
-        auto suffix = matched.substr(trigger.size());
-        while (!suffix.empty() && payload_separator(suffix.front())) suffix.remove_prefix(1);
-        if (suffix.empty()) {
-            return {RouteTarget::Alice, RouteSource::FailOpenDefault, std::string(trimmed), "empty dot payload"};
-        }
-        const auto offset = static_cast<std::size_t>(suffix.data() - folded.data());
-        return {RouteTarget::Dot, RouteSource::ExplicitDotRule, std::string(trimmed.substr(offset)),
-                "explicit dot trigger"};
     }
 
     constexpr std::array<std::string_view, 11> household_phrases{
@@ -103,6 +110,19 @@ RouteDecision IntentRouter::route(std::string_view utterance) const {
     });
     if (household) {
         return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, std::string(trimmed), "household fast-path"};
+    }
+    if (in_follow_up) {
+        constexpr std::array<std::string_view, 8> exit_phrases{
+            "спасибо", "благодарю", "всё", "все", "пока", "отбой", "не надо", "достаточно"
+        };
+        const auto closing = std::any_of(exit_phrases.begin(), exit_phrases.end(), [&](auto phrase) {
+            return matched.starts_with(phrase) &&
+                   (matched.size() == phrase.size() || word_boundary(matched[phrase.size()]));
+        });
+        if (closing) {
+            return {RouteTarget::Alice, RouteSource::ExplicitAliceRule, std::string(trimmed), "follow-up exit"};
+        }
+        return {RouteTarget::Dot, RouteSource::FollowUpContinuation, std::string(trimmed), "follow-up window"};
     }
     if (!classifier_) {
         return {RouteTarget::Alice, RouteSource::FailOpenDefault, std::string(trimmed), "no classifier"};

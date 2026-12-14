@@ -6,14 +6,26 @@ timers, and smart-home control; Dot connects a private Slack channel to ChatGPT.
 
 The `--run` runtime receives Dot replies through Slack Socket Mode, cleans Slack
 formatting, and synthesizes speech through the active authenticated Uniproxy
-session. Dot uses the configurable `[speech].tts_voice` (default `ermil`), with
+session. Dot uses the configurable `[speech].tts_voice` (default `ermil.gpu`), with
 native 48 kHz PCM wrapped as WAV for the Linux `PlumAdapter`, matching Plum's
 speaker mixer without resampling. If Uniproxy rejects the voice with a `System.*`
 error, Dot retries once with `shitova.gpu`. No external speech server is required.
 An optional `[speech].server_url` enables HTTP TTS fallback.
+
+After each successful Dot reply finishes playing and no more reply segments are
+queued, `dot-station` automatically opens Plum's native wake-wordless listening
+window via `maind --cli`: it times out after about 3 seconds of silence and stays
+open while you speak. Auto-listening is skipped on TTS/playback errors or when
+muted. Say «А подробнее?» without repeating «Алиса» or «Дот»; a 15-second follow-up
+dialog window posts follow-up turns into the same Slack thread. Follow-ups play
+only a soft chime instead of a spoken handoff. Household commands still go to
+Alice, and closing phrases such as «спасибо» or «не надо» close the thread.
+Alice's native listening ring stays available during the window.
+
 The local Mac speech server provides `POST /v1/stt`, `POST /v1/tts`, and
-`GET /health`. Microphone capture and voice-turn submission are not yet wired
-into the daemon. The package includes a two-tone notification WAV for future use.
+`GET /health`. Local microphone capture and HTTP STT submission are not yet wired
+into the daemon. The package includes a two-tone notification WAV for Dot handoffs
+and follow-ups.
 
 ## Build and test
 

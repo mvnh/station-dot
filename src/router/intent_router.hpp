@@ -10,6 +10,7 @@ enum class RouteTarget { Alice, Dot };
 enum class RouteSource {
     ExplicitDotRule,
     ExplicitAliceRule,
+    FollowUpContinuation,
     Classifier,
     FailOpenDefault,
 };
@@ -36,7 +37,7 @@ public:
 class IntentRouter {
 public:
     explicit IntentRouter(IRouteClassifier* classifier = nullptr, int classifier_timeout_ms = 800);
-    RouteDecision route(std::string_view utterance) const;
+    RouteDecision route(std::string_view utterance, bool in_follow_up = false) const;
 
 private:
     IRouteClassifier* classifier_;

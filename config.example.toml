@@ -5,7 +5,7 @@ app_token = "xapp-REPLACE_ME"
 bot_token = "xoxb-REPLACE_ME"
 
 [speech]
-tts_voice = "ermil"
+tts_voice = "ermil.gpu"
 # Optional HTTP fallback for native Uniproxy TTS; may be empty or omitted.
 # server_url = "http://192.168.1.10:8088"
 

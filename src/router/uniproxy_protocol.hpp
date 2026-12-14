@@ -34,12 +34,13 @@ class SuppressionTracker {
 public:
     explicit SuppressionTracker(std::size_t max_tracked = 32);
 
-    void suppress_ref(std::string_view ref_message_id);
-    bool should_suppress_text(const UniproxyDirectiveInfo& info);
+    void suppress_ref(std::string_view ref_message_id, std::int64_t now_ms = 0, int window_ms = 5000);
+    bool should_suppress_text(const UniproxyDirectiveInfo& info, std::int64_t now_ms = 0);
     bool should_suppress_binary(std::string_view binary_payload) const;
 
 private:
     const std::size_t max_tracked_;
+    std::int64_t suppress_tts_until_ms_ = 0;
     std::unordered_set<std::string> suppressed_refs_;
     std::deque<std::string> ref_order_;
     std::unordered_set<std::uint32_t> suppressed_streams_;

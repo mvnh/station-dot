@@ -16,7 +16,7 @@ struct Config {
     Secret slack_app_token;
     Secret slack_bot_token;
     std::string speech_server_url;
-    std::string tts_voice = "ermil";
+    std::string tts_voice = "ermil.gpu";
     std::string state_dir = "/data/opt/dot-station/state";
     std::string ca_bundle_path;
     int double_tap_window_ms = 400;
