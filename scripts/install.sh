@@ -8,6 +8,18 @@ STATION_DOT_PID_FILE=${STATION_DOT_PID_FILE:-/tmp/station-dot.pid}
 STATION_DOT_LOG_FILE=${STATION_DOT_LOG_FILE:-/tmp/station-dot.log}
 export STATION_DOT_DIR STATION_DOT_INIT_DIR STATION_DOT_PID_FILE STATION_DOT_LOG_FILE
 
+remounted_root=0
+cleanup_root_mount() {
+    if [ "$remounted_root" = 1 ]; then
+        mount -o remount,ro / 2>/dev/null || :
+        remounted_root=0
+    fi
+}
+trap cleanup_root_mount 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 enable_uniproxy=0
 json_api=0
 for option in "$@"; do
@@ -23,7 +35,7 @@ if [ "$json_api" = 1 ] && [ "$enable_uniproxy" != 1 ]; then
 fi
 
 mkdir -p "$STATION_DOT_DIR/assets" "$STATION_DOT_DIR/scripts" \
-    "$STATION_DOT_DIR/state" "$STATION_DOT_DIR/credentials" "$STATION_DOT_INIT_DIR"
+    "$STATION_DOT_DIR/state" "$STATION_DOT_DIR/credentials"
 chmod 700 "$STATION_DOT_DIR/credentials"
 cp "$PKG_DIR/station-dot" "$STATION_DOT_DIR/station-dot.tmp"
 chmod 755 "$STATION_DOT_DIR/station-dot.tmp"
@@ -53,6 +65,27 @@ shell_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+if [ "$enable_uniproxy" = 1 ]; then
+    if [ "$json_api" = 1 ]; then
+        printf 'json-api\n' > "$STATION_DOT_DIR/.uniproxy_enabled"
+    else
+        printf 'default\n' > "$STATION_DOT_DIR/.uniproxy_enabled"
+    fi
+fi
+
+if ! { [ -d "$STATION_DOT_INIT_DIR" ] || mkdir -p "$STATION_DOT_INIT_DIR"; } 2>/dev/null ||
+    ! (init_probe=$(mktemp "$STATION_DOT_INIT_DIR/.station-dot.XXXXXX") &&
+        rm -f "$init_probe") 2>/dev/null; then
+    case "$STATION_DOT_INIT_DIR" in
+        /etc|/etc/*)
+            mount -o remount,rw /
+            remounted_root=1
+            ;;
+        *) printf 'Cannot write init directory: %s\n' "$STATION_DOT_INIT_DIR" >&2; exit 1 ;;
+    esac
+fi
+[ -d "$STATION_DOT_INIT_DIR" ] || mkdir -p "$STATION_DOT_INIT_DIR"
+
 {
     printf '#!/bin/sh\n'
     printf 'installed_dir=%s\n' "$(shell_quote "$STATION_DOT_DIR")"
@@ -70,7 +103,17 @@ case "${1:-}" in
         (
             attempt=0
             while [ "$attempt" -lt 12 ]; do
-                "$STATION_DOT_DIR/scripts/service.sh" start && exit 0
+                if "$STATION_DOT_DIR/scripts/service.sh" start; then
+                    if [ -f "$STATION_DOT_DIR/.uniproxy_enabled" ]; then
+                        mode=$(cat "$STATION_DOT_DIR/.uniproxy_enabled")
+                        if [ "$mode" = json-api ]; then
+                            exec "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" enable --json-api
+                        else
+                            exec "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" enable
+                        fi
+                    fi
+                    exit 0
+                fi
                 attempt=$((attempt + 1))
                 [ "$attempt" -ge 12 ] || sleep 5
             done
@@ -82,16 +125,9 @@ case "${1:-}" in
     *) printf 'Usage: %s {start|stop|restart|status}\n' "$0" >&2; exit 2 ;;
 esac
 INIT_SCRIPT
-} > "$STATION_DOT_INIT_DIR/S99station-dot"
-chmod 755 "$STATION_DOT_INIT_DIR/S99station-dot"
-
-if [ "$enable_uniproxy" = 1 ]; then
-    if [ "$json_api" = 1 ]; then
-        "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" enable --json-api
-    else
-        "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" enable
-    fi
-fi
+} > "$STATION_DOT_INIT_DIR/S99zstation-dot"
+chmod 755 "$STATION_DOT_INIT_DIR/S99zstation-dot"
+cleanup_root_mount
 
 if "$STATION_DOT_DIR/station-dot" --check-config "$STATION_DOT_DIR/config.toml"; then
     if [ "${STATION_DOT_NO_START:-0}" != 1 ]; then
@@ -99,5 +135,13 @@ if "$STATION_DOT_DIR/station-dot" --check-config "$STATION_DOT_DIR/config.toml";
     fi
 else
     printf 'Configuration check failed; edit config.toml or run service.sh configure before starting.\n' >&2
+fi
+
+if [ "$enable_uniproxy" = 1 ]; then
+    if [ "$json_api" = 1 ]; then
+        "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" enable --json-api
+    else
+        "$STATION_DOT_DIR/scripts/uniproxy_hook.sh" enable
+    fi
 fi
 printf 'Installed station-dot in %s\n' "$STATION_DOT_DIR"
