@@ -409,18 +409,22 @@ void computes_capped_exponential_backoff_with_jitter() {
 struct FakeSessionState {
     std::vector<WsRecvResult> incoming;
     std::vector<std::string> texts;
+    std::vector<std::string> pings;
     std::vector<std::string> pongs;
     std::size_t received = 0;
     int closes = 0;
     std::function<void()> on_exhausted;
+    std::function<void(std::size_t)> on_receive;
 };
 
 class FakeWebSocketSession : public IWebSocketSession {
 public:
     explicit FakeWebSocketSession(std::shared_ptr<FakeSessionState> state) : state_(std::move(state)) {}
     bool send_text(std::string_view payload) override { state_->texts.emplace_back(payload); return true; }
+    bool send_ping(std::string_view payload) override { state_->pings.emplace_back(payload); return true; }
     bool send_pong(std::string_view payload) override { state_->pongs.emplace_back(payload); return true; }
     WsRecvResult recv_frame() override {
+        if (state_->on_receive) state_->on_receive(state_->received);
         if (state_->received < state_->incoming.size()) return state_->incoming[state_->received++];
         if (state_->on_exhausted) state_->on_exhausted();
         return {};
@@ -513,6 +517,101 @@ void acks_envelopes_responds_to_ping_and_dispatches_segments() {
             "callbacks must receive the full message then appended delta with thread metadata");
     require(sleeps.empty(), "idle timeout and clean Disconnect must not back off");
     require(first->closes == 1 && second->closes == 1, "sessions must close on reconnect and shutdown");
+}
+
+void reconnects_when_half_open_socket_stops_answering_ping() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    std::atomic<bool> stop{false};
+    std::int64_t now_ms = 0;
+    FakeSlackTransport transport;
+    const auto first = std::make_shared<FakeSessionState>();
+    first->incoming = {
+        text_frame(R"({"type":"hello"})"),
+        {WsRecvStatus::Timeout, {}}, {WsRecvStatus::Timeout, {}},
+        {WsRecvStatus::Timeout, {}}, {WsRecvStatus::Timeout, {}},
+        {WsRecvStatus::Timeout, {}}
+    };
+    const std::vector<std::int64_t> receive_times{0, 24999, 25000, 30000, 39999, 40000};
+    first->on_receive = [&](std::size_t index) {
+        require(index < receive_times.size(), "half-open session must reconnect at the Pong deadline");
+        if (index == 2) require(first->pings.empty(), "must not Ping before the silence interval");
+        if (index >= 3) require(first->pings == std::vector<std::string>{"keepalive"},
+                                "must send exactly one Ping while awaiting a response");
+        now_ms = receive_times[index];
+    };
+    const auto second = std::make_shared<FakeSessionState>();
+    second->incoming = {text_frame(R"({"type":"hello"})"), text_frame(normal_envelope)};
+    second->on_exhausted = [&] { stop.store(true); };
+    transport.on_connect = [&]() -> std::unique_ptr<IWebSocketSession> {
+        require(transport.connections.size() <= 2, "heartbeat recovery must need only one reconnect");
+        if (transport.connections.size() == 2) {
+            require(first->closes == 1 && now_ms == 40000,
+                    "half-open session must close at the Pong deadline before reconnecting");
+        }
+        return std::make_unique<FakeWebSocketSession>(transport.connections.size() == 1 ? first : second);
+    };
+    std::vector<int> sleeps;
+    SlackClient client(slack_config(), logger, transport, [&](int ms) { sleeps.push_back(ms); },
+                       25000, 15000, [&] { return now_ms; });
+    std::vector<SpokenSegment> segments;
+    client.run_socket_loop([&](const SpokenSegment& segment) {
+        segments.push_back(segment);
+        stop.store(true);
+    }, stop);
+    require(first->received == first->incoming.size() && first->pings == std::vector<std::string>{"keepalive"},
+            "heartbeat must wait the full Pong timeout without sending duplicate Pings");
+    require(transport.connections.size() == 2 && first->closes == 1 && second->closes == 1,
+            "heartbeat timeout must close the old session and open a new one");
+    require(segments.size() == 1 && segments[0].text == "Проверка озвучки: это исходный текст." &&
+                second->texts == std::vector<std::string>{build_ack_payload("env-1")},
+            "reconnected session must ACK and dispatch the Dot reply");
+    require(sleeps == std::vector<int>{1000}, "heartbeat timeout must use reconnect backoff");
+    require(logs.str().find("Socket Mode heartbeat timed out; reconnecting") != std::string::npos,
+            "heartbeat timeout must be logged");
+}
+
+void pong_resets_pending_heartbeat_and_keeps_session_alive() {
+    std::ostringstream logs;
+    dot_station::core::Logger logger(logs);
+    std::atomic<bool> stop{false};
+    std::int64_t now_ms = 0;
+    FakeSlackTransport transport;
+    const auto session = std::make_shared<FakeSessionState>();
+    session->incoming = {
+        text_frame(R"({"type":"hello"})"),
+        {WsRecvStatus::Timeout, {}},
+        {WsRecvStatus::Frame, {WsFrameOpcode::Pong, "keepalive"}},
+        {WsRecvStatus::Timeout, {}}, {WsRecvStatus::Timeout, {}}, {WsRecvStatus::Timeout, {}},
+        {WsRecvStatus::Frame, {WsFrameOpcode::Pong, "keepalive"}},
+        {WsRecvStatus::Timeout, {}}, text_frame(normal_envelope)
+    };
+    const std::vector<std::int64_t> receive_times{0, 25000, 30000, 40000, 54999, 55000, 60000, 70000, 70001};
+    session->on_receive = [&](std::size_t index) {
+        require(index < receive_times.size(), "session must deliver the reply after successful heartbeats");
+        if (index >= 2 && index <= 5) {
+            require(session->pings.size() == 1, "Pong must restart the full silence interval");
+        }
+        if (index >= 6) require(session->pings.size() == 2, "next Ping must follow the refreshed silence interval");
+        now_ms = receive_times[index];
+    };
+    transport.on_connect = [&]() -> std::unique_ptr<IWebSocketSession> {
+        require(transport.connections.size() == 1, "Pong responses must prevent reconnecting");
+        return std::make_unique<FakeWebSocketSession>(session);
+    };
+    std::vector<int> sleeps;
+    SlackClient client(slack_config(), logger, transport, [&](int ms) { sleeps.push_back(ms); },
+                       25000, 15000, [&] { return now_ms; });
+    std::vector<SpokenSegment> segments;
+    client.run_socket_loop([&](const SpokenSegment& segment) {
+        segments.push_back(segment);
+        stop.store(true);
+    }, stop);
+    require(transport.connections.size() == 1 && session->closes == 1 && sleeps.empty(),
+            "Pong must keep the session alive until normal shutdown without backoff");
+    require(session->pings == std::vector<std::string>{"keepalive", "keepalive"} &&
+                session->received == session->incoming.size() && segments.size() == 1,
+            "successful heartbeats must allow continued Dot replies on the same session");
 }
 
 void posts_message_with_and_without_thread_ts() {
@@ -665,6 +764,8 @@ int main() {
         {"SlackProtocol.ParsesConversationsHistoryChronologically", parses_conversations_history_chronologically},
         {"SlackProtocol.ComputesCappedExponentialBackoffWithJitter", computes_capped_exponential_backoff_with_jitter},
         {"SlackClient.AcksEnvelopesRespondsToPingAndDispatchesSegments", acks_envelopes_responds_to_ping_and_dispatches_segments},
+        {"SlackClient.ReconnectsWhenHalfOpenSocketStopsAnsweringPing", reconnects_when_half_open_socket_stops_answering_ping},
+        {"SlackClient.PongResetsPendingHeartbeatAndKeepsSessionAlive", pong_resets_pending_heartbeat_and_keeps_session_alive},
         {"SlackClient.PostsMessageWithAndWithoutThreadTs", posts_message_with_and_without_thread_ts},
         {"SlackClient.FetchesHistoryWithBotTokenAndHandlesErrors", fetches_history_with_bot_token_and_handles_errors},
         {"SlackClient.BacksOffOnConnectionOpenFailure", backs_off_on_connection_open_failure},

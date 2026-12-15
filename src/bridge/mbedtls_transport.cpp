@@ -176,7 +176,11 @@ public:
         return result == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : result;
     }
 
-    void websocket_timeout() { mbedtls_ssl_conf_read_timeout(&conf_, ws_timeout_ms); }
+    void websocket_timeout() {
+        mbedtls_ssl_conf_read_timeout(&conf_, ws_timeout_ms);
+        int keepalive = 1;
+        ::setsockopt(net_.fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sizeof(keepalive));
+    }
     void close() { mbedtls_ssl_close_notify(&ssl_); }
 
 private:
@@ -395,6 +399,7 @@ public:
     ~WebSocketSession() override { close(); }
 
     bool send_text(std::string_view payload) override { return send_frame(0x1, payload); }
+    bool send_ping(std::string_view payload) override { return payload.size() <= 125 && send_frame(0x9, payload); }
     bool send_pong(std::string_view payload) override { return payload.size() <= 125 && send_frame(0xa, payload); }
 
     WsRecvResult recv_frame() override {

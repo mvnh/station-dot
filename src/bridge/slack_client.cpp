@@ -14,10 +14,18 @@ std::string http_error(const HttpResponse& response) {
 } // namespace
 
 SlackClient::SlackClient(core::Config config, core::Logger& logger,
-                          ISlackTransport& transport, SleepFn sleep_fn)
-    : config_(std::move(config)), logger_(logger), transport_(transport), sleep_fn_(std::move(sleep_fn)) {
+                          ISlackTransport& transport, SleepFn sleep_fn,
+                          int ping_interval_ms, int pong_timeout_ms, NowMsFn now_ms_fn)
+    : config_(std::move(config)), logger_(logger), transport_(transport), sleep_fn_(std::move(sleep_fn)),
+      ping_interval_ms_(ping_interval_ms), pong_timeout_ms_(pong_timeout_ms), now_ms_fn_(std::move(now_ms_fn)) {
     if (!sleep_fn_) {
         sleep_fn_ = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    }
+    if (!now_ms_fn_) {
+        now_ms_fn_ = [] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        };
     }
 }
 
@@ -70,10 +78,29 @@ void SlackClient::run_socket_loop(const SegmentCallback& on_segment,
             continue;
         }
         bool clean_disconnect = false;
+        auto last_rx_ms = now_ms_fn_();
+        std::int64_t ping_sent_ms = 0;
+        bool ping_pending = false;
         while (!stop_requested.load()) {
             const auto received = session->recv_frame();
-            if (received.status == WsRecvStatus::Timeout) continue;
+            if (received.status == WsRecvStatus::Timeout) {
+                const auto now = now_ms_fn_();
+                if (!ping_pending && (now - last_rx_ms >= ping_interval_ms_)) {
+                    if (!session->send_ping("keepalive")) {
+                        logger_.warn("slack", "Socket Mode ping failed; reconnecting");
+                        break;
+                    }
+                    ping_pending = true;
+                    ping_sent_ms = now;
+                } else if (ping_pending && (now - ping_sent_ms >= pong_timeout_ms_)) {
+                    logger_.warn("slack", "Socket Mode heartbeat timed out; reconnecting");
+                    break;
+                }
+                continue;
+            }
             if (received.status == WsRecvStatus::Closed) break;
+            last_rx_ms = now_ms_fn_();
+            ping_pending = false;
             const auto& frame = received.frame;
             if (frame.opcode == WsFrameOpcode::Ping) {
                 if (!session->send_pong(frame.payload)) break;

@@ -33,6 +33,7 @@ class IWebSocketSession {
 public:
     virtual ~IWebSocketSession() = default;
     virtual bool send_text(std::string_view payload) = 0;
+    virtual bool send_ping(std::string_view /*payload*/) { return true; }
     virtual bool send_pong(std::string_view payload) = 0;
     virtual WsRecvResult recv_frame() = 0;
     virtual void close() = 0;
