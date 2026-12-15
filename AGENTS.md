@@ -59,9 +59,11 @@ currently targets `Plum` and degrades gracefully on other models.
 
 ## Commands
 
-- `.agent-tasks/_verify.sh`: host configure (if needed), build, and run all CTest unit tests.
-- `.agent-tasks/_verify.sh <ctest-regex>`: run matching unit tests only.
-- `.agent-tasks/_verify.sh cross`: cross-compile static `aarch64-linux-musl` binary for Plum.
+- `./scripts/verify.sh`: host configure (if needed), build, and run all CTest unit tests.
+- `./scripts/verify.sh <ctest-regex>`: run matching unit tests only.
+- `./scripts/verify.sh cross`: cross-compile static `aarch64-linux-musl` binary for the station.
+- `bash scripts/package_station.sh`: build the release tarball `dist/station-dot-linux-arm64.tar.gz`.
+- `python3 tools/router_train/train_router.py`: retrain the local 3-class ML intent router weights.
 - `bash .github/workflows/conventional-title.sh "<title>"`: validate Conventional Commits header.
 
 ## Conventions
@@ -113,12 +115,12 @@ currently targets `Plum` and degrades gracefully on other models.
 - Commit `config.toml`, `credentials/`, `.env`, or any `xapp-` / `xoxb-` / API tokens.
 - Disable TLS certificate verification or reuse leaked/device-hacked keys for new integrations.
 - Pass untrusted Slack/STT text into `system()` / `popen()` / shell interpolation.
-- Modify stock Plum system files (`/system/vendor/quasar/*`, `/etc/asound.conf`, `/etc/init.d/*`)
+- Modify stock system files (`/system/vendor/quasar/*`, `/etc/asound.conf`, `/etc/init.d/*`)
   without an explicit spec and backup.
-- Edit `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, or `.claude/`.
+- Edit `AGENTS.md` without explicit user approval.
 
 ## Definition of done
 
-- `.agent-tasks/_verify.sh` passes (host build + all CTest unit tests).
-- `.agent-tasks/_verify.sh cross` passes whenever CMake, dependencies, or Linux/Plum code changed.
-- `docs/ARCHITECTURE.md` and `README.md` (when present) still match the implemented behaviour.
+- `./scripts/verify.sh` passes (host build + all CTest unit tests).
+- `./scripts/verify.sh cross` passes whenever CMake, dependencies, or Linux/hardware code changed.
+- `README.md` still matches the implemented behaviour.
